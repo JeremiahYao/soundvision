@@ -82,8 +82,10 @@ class Pipeline:
                 log.warning("cannot write alert log: %s", exc)
 
     def step(self, frame: Optional[np.ndarray], now: float,
-             detections: Optional[Sequence[Detection]] = None) -> StepResult:
-        """Process one frame. `detections` lets the simulator bypass the detector."""
+             detections: Optional[Sequence[Detection]] = None,
+             depth_rel: Optional[np.ndarray] = None) -> StepResult:
+        """Process one frame. The simulator can pass `detections` and a relative
+        depth map `depth_rel` instead of running the AI models."""
         self.frame_no += 1
         pose = self.pose_source.get(now)
         self.ground.set_pose(pose)
@@ -100,7 +102,7 @@ class Pipeline:
         depth_res = None
         if self.depth is not None and frame is not None:
             try:
-                depth_res = self.depth.process(frame, self.ground, dets, now)
+                depth_res = self.depth.process(frame, self.ground, dets, now, rel=depth_rel)
             except Exception as exc:
                 log.warning("depth failed: %s", exc)
 

@@ -164,4 +164,11 @@ class Alert:
 
     @property
     def text(self) -> str:
-        return " ".join(f.strip() for f in self.fragments if f.strip())
+        """Readable form for logs and captions: "person ahead near, space on left"."""
+        out = ""
+        for f in (f.strip() for f in self.fragments):
+            if not f:
+                continue
+            sep = ", " if out and f.startswith("space on") else " "
+            out = out + sep + f if out else f
+        return out

@@ -10,3 +10,5 @@ cache/
 camera_test.jpg
 calibration/
 .venv/
+*.mp4
+*.part

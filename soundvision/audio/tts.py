@@ -75,6 +75,65 @@ class PiperBackend:
         return wav_bytes_to_float(buf.getvalue())
 
 
+class WindowsSapiBackend:
+    """Windows' built-in voices through PowerShell (no install needed)."""
+    name = "windows"
+
+    def __init__(self):
+        import platform
+        if platform.system() != "Windows":
+            raise OSError("not Windows")
+        self.exe = shutil.which("powershell") or shutil.which("pwsh")
+        if not self.exe:
+            raise FileNotFoundError("PowerShell not found")
+
+    def _run(self, pairs):
+        lines = ["Add-Type -AssemblyName System.Speech",
+                 "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer"]
+        for text, path in pairs:
+            t = text.replace("'", "''")
+            lines += [f"$s.SetOutputToWaveFile('{path}')", f"$s.Speak('{t}')"]
+        lines.append("$s.Dispose()")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.run([self.exe, "-NoProfile", "-Command", "; ".join(lines)],
+                       capture_output=True, timeout=30 + 3 * len(pairs), creationflags=flags)
+
+    def synth(self, text: str):
+        return self.synth_many([text])[0]
+
+    def synth_many(self, texts):
+        import tempfile
+        tmp = Path(tempfile.mkdtemp())
+        pairs = [(t, str(tmp / f"{i}.wav")) for i, t in enumerate(texts)]
+        self._run(pairs)
+        out = []
+        for _, path in pairs:
+            try:
+                out.append(wav_bytes_to_float(Path(path).read_bytes()))
+            except Exception:
+                out.append((np.zeros(0, np.float32), 22050))
+        shutil.rmtree(tmp, ignore_errors=True)
+        return out
+
+
+class MacSayBackend:
+    """macOS's built-in `say` command."""
+    name = "macos"
+
+    def __init__(self):
+        import platform
+        if platform.system() != "Darwin" or not shutil.which("say"):
+            raise OSError("not macOS")
+
+    def synth(self, text: str):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "s.wav"
+            subprocess.run(["say", "-o", str(path), "--data-format=LEI16@22050", text],
+                           capture_output=True, timeout=20)
+            return wav_bytes_to_float(path.read_bytes())
+
+
 class EspeakBackend:
     name = "espeak-ng"
 
@@ -97,12 +156,16 @@ class SpeechCache:
         try:
             self.backend = PiperBackend(voice_path)
         except Exception as exc:
-            log.warning("Piper unavailable (%s)", exc)
-            if espeak_fallback:
+            log.info("Piper unavailable (%s)", exc)
+            fallbacks = [WindowsSapiBackend, MacSayBackend] + ([EspeakBackend] if espeak_fallback else [])
+            for cls in fallbacks:
                 try:
-                    self.backend = EspeakBackend()
-                except Exception as exc2:
-                    log.warning("espeak-ng unavailable (%s); speech will be text only", exc2)
+                    self.backend = cls()
+                    break
+                except Exception:
+                    continue
+            if self.backend is None:
+                log.warning("no speech engine found; speech will be text only")
         self.voice_id = f"{getattr(self.backend, 'name', 'none')}:{Path(voice_path).name}"
         self.cache_dir = Path(cache_dir)
         self._mem: Dict[str, np.ndarray] = {}
@@ -143,12 +206,17 @@ class SpeechCache:
             except Exception as exc:
                 log.warning("speech synthesis failed for %r: %s", text, exc)
                 return None
+        return self._store(text, x, sr)
+
+    def _store(self, text: str, x: np.ndarray, sr: int) -> Optional[np.ndarray]:
+        if x.size == 0:
+            return None
         clip = resample(trim_silence(x, sr), sr, self.sr)
         with self._lock:
             self._mem[text] = clip
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
-            np.save(path, clip)
+            np.save(self.cache_dir / f"{self._key(text)}.npy", clip)
         except Exception:
             pass
         return clip
@@ -157,6 +225,20 @@ class SpeechCache:
         phrases = list(phrases)
 
         def run():
+            many = getattr(self.backend, "synth_many", None)
+            if many is not None:
+                # one call for all missing phrases (Windows voices start slowly)
+                todo = [p for p in phrases if self.cached(p) is None
+                        and not (self.cache_dir / f"{self._key(p)}.npy").exists()]
+                for i in range(0, len(todo), 40):
+                    chunk = todo[i:i + 40]
+                    try:
+                        results = many(chunk)
+                    except Exception as exc:
+                        log.warning("speech synthesis failed: %s", exc)
+                        break
+                    for text, (x, sr) in zip(chunk, results):
+                        self._store(text, x, sr)
             for p in phrases:
                 self.get(p)
             log.info("speech cache ready (%d phrases)", len(phrases))

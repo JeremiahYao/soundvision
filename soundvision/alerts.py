@@ -21,6 +21,10 @@ from .sensors.buttons import AHEAD_HOLD, AHEAD_PRESS, MODE_PRESS, SHUTDOWN
 from .types import Alert, ModuleEvent, Obstacle, Priority, Scene, SystemStatus
 
 
+# Typical walking pace, used to turn a fast mover's arrival time into a distance word.
+WALK_PACE_MPS = 1.0
+
+
 @dataclass
 class BeepState:
     interval_s: float
@@ -53,6 +57,11 @@ class AlertEngine:
     # -- wording -------------------------------------------------------------
     def distance_words(self, o: Obstacle) -> str:
         d = o.forward_m
+        if self.a.distance_style != "metres" and o.closing_mps >= self.a.urgent_moving_mps \
+                and o.ttc_s != float("inf"):
+            # A fast mover is described by how soon it arrives, as if it were at
+            # walking pace: a bicycle 2.5 m away at 5 m/s is "very close", not "far".
+            d = min(d, o.ttc_s * WALK_PACE_MPS)
         if o.distance_is_max or d < self.a.very_close_m:
             return "very close"
         if self.a.distance_style == "metres":

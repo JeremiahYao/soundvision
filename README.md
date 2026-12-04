@@ -184,7 +184,7 @@ python -m soundvision --sim all
 python -m soundvision --sim bicycle_fast --show
 python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
 python -m soundvision --video walk.mp4     # a recorded walk
-python -m pytest                           # 48 tests
+python -m pytest                           # 52 tests (2 need a screen)
 ```
 
 In the debug window: `w` = what's ahead, `b` = battery, `m` = quiet mode, `q` = quit.
@@ -207,6 +207,43 @@ simulation changes with it. Every scenario also fails if a phrase is repeated
 within 3 seconds, which catches audio spam.
 
 `python tools/make_demo.py` renders a demo video with sound (needs ffmpeg).
+
+### The simulator app (Windows, Mac or Linux)
+
+A window where you change the hardware specs and watch the real pipeline run
+live, with sound.
+
+1. Install Python 3.10 or newer (on Windows, tick "Add Python to PATH").
+2. In this folder, once: `py -m pip install -r requirements-sim.txt` (Windows)
+   or `python3 -m pip install -r requirements-sim.txt` (Mac/Linux).
+3. Double-click `run_simulator.bat` (Windows), or run `./run_simulator.sh`
+   (Mac/Linux), or `python simulator.py`.
+
+What it does:
+
+* **Code folder:** the app runs whatever SoundVision code is in the folder you
+  pick. Edit the code, press **Reload code**, press **Play**, and you hear the
+  change straight away. No restart.
+* **Scene:** pick one of the 12 scenarios and change it: walking speed, how far
+  away the object starts, how fast it comes at you, how far to the side.
+* **Hardware tabs:** camera resolution and lens, camera height and tilt, chest
+  bounce, ultrasonic beam and range, radar range and noise, Pi frame rate and
+  delay, YOLO detection rates, distance mode (geometry or Hailo depth), and the
+  alert settings.
+* **Play / Pause / Stop, speed 0.25x to 4x.** At 1x you hear what the user
+  would hear (beeps on the left or right ear, speech).
+* **Run all scenarios:** checks every scenario with your settings and prints
+  PASS/FAIL, when the first warning came and how far away the object really was.
+* **Export video:** saves the scene as an MP4 with sound, for slides or judges.
+* **Save / Load config.yaml:** Save writes `config_sim.yaml` (your settings
+  plus everything else from `config.yaml`, such as serial ports and model
+  paths) and `sim_specs.yaml` (the simulated sensor specs). To use the same
+  settings on the Pi: `python -m soundvision --config config_sim.yaml`.
+* **Get natural voice:** downloads the Piper voice the Pi uses (about 60 MB).
+  Without it the app uses your computer's built-in voice.
+
+Settings apply from the next Play. The log under the picture shows every alert
+in its colour: red URGENT, orange WARNING, blue SYSTEM, green INFO.
 
 What it **can** check: geometry, timing, time to collision, alert wording,
 priorities and repeats. What it **cannot** check: how well YOLO detects real
@@ -236,6 +273,11 @@ tune after user testing:
   Going-down steps and kerbs are not detected (design doc: v2). Tune and test on
   real stairs, with a spotter.
 * **Zebra crossing** detection is tuned on simulated scenes only.
+* **Ultrasonic near the ground echo:** readings within 0.25 m of where the
+  beam would hit the ground (about 2 m ahead at the default height and tilt) are
+  ignored, so the ultrasonic sensor misses an object at exactly that distance
+  until it is closer. The camera still sees it. The simulator shows this as
+  "ignored: could be the ground".
 * **The traffic light** is read by colour and needs several frames to agree. It
   never says it is safe to cross.
 * **The rear radar** has not yet been checked outdoors. The design document asks
@@ -264,8 +306,12 @@ soundvision/
   audio/            tones, speech cache (Piper / espeak-ng), mixer
   sensors/          ultrasonic, radar, IMU, buttons
   modules/          traffic light, zebra crossing, steps
-  sim.py            simulated world and scenarios
+  sim.py            simulated world, hardware specs and scenarios
+  simsession.py     runs one scenario step by step and measures it
+  viz.py            camera view, top-down map and captions for the simulator
+  simapp.py         the simulator app window
   hud.py            debug window
+simulator.py        starts the simulator app (run_simulator.bat / .sh)
 tools/              check_hardware.py, calibrate_camera.py, make_demo.py
 deploy/             install.sh, soundvision.service
 tests/              unit tests and every simulated scenario

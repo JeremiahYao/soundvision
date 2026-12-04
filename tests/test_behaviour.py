@@ -44,7 +44,7 @@ def test_warning_wording_with_head_height_and_space():
     eng = AlertEngine(Config())
     o = Obstacle("depth", "obstacle", 1.5, -0.4, True, height_band="head")
     alerts, beep = eng.update(scene([o], free=["right"]), SystemStatus(), [], 0.0)
-    assert alerts[0].text == "obstacle at head height ahead left near space on right"
+    assert alerts[0].text == "obstacle at head height ahead left near, space on right"
     assert beep.pan < 0
 
 
@@ -233,3 +233,13 @@ def test_mixer_priority_interrupt_and_beeps():
 def test_scenario(name):
     passed, audio = run_scenario(name, echo=False)
     assert passed, audio.events
+
+
+def test_fast_mover_is_described_by_arrival_time():
+    eng = AlertEngine(Config())
+    bike = Obstacle("camera", "bicycle", 2.5, 0.0, True, track_id=5)
+    bike.closing_mps, bike.ttc_s = 5.0, 0.5
+    assert eng.distance_words(bike) == "very close"
+    walker = Obstacle("camera", "person", 2.5, 0.0, True, track_id=6)
+    walker.closing_mps, walker.ttc_s = 1.0, 2.5
+    assert eng.distance_words(walker) == "far"

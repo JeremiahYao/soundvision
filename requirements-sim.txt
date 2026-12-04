@@ -1,0 +1,11 @@
+# For the simulator app on a Windows/Mac/Linux computer:
+#   pip install -r requirements-sim.txt
+# then double-click run_simulator.bat (Windows) or run: python simulator.py
+numpy>=1.24
+opencv-python>=4.6
+Pillow>=9.0
+PyYAML>=6.0
+sounddevice>=0.4      # live sound
+imageio-ffmpeg>=0.4   # video export with sound (no separate ffmpeg install needed)
+# Optional, for the natural Piper voice (then press "Get natural voice" in the app):
+# piper-tts>=1.2

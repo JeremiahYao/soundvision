@@ -207,80 +207,43 @@ def _show_hud(cfg, pipe, frame, res, events, key_events) -> bool:
 
 def run_scenario(name: str, cfg: Optional[Config] = None, fps: Optional[float] = None,
                  echo: bool = True, show: bool = False, on_frame=None, seed: int = 1,
-                 audio=None):
-    """Run one scenario in virtual time. Returns (passed, RecordingAudio)."""
-    from .audio import RecordingAudio
-    from .pipeline import Pipeline
-    from .sensors.imu import PoseSource
-    from .sensors.radar import Radar
-    from .sensors.ultrasonic import Ultrasonic
-    from .sim import SimWorld, scenarios
+                 audio=None, specs=None):
+    """Run one scenario in virtual time. Returns (passed, audio record)."""
+    from .sim import SimSpecs, scenarios
+    from .simsession import SimSession
 
-    cfg = cfg or load_config(None)
-    cfg.system.log_alerts = False
     sc = scenarios()[name]
-    clock = {"t": 0.0}
-    now_fn = lambda: clock["t"]  # noqa: E731
-
-    camera = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
-    world = SimWorld(sc, cfg, camera, seed=seed)
-    fps = fps or world.specs.process_fps
-    audio = audio or RecordingAudio(echo=echo)
-    ultra = Ultrasonic(cfg.ultrasonic, clock=now_fn) if cfg.ultrasonic.enabled else None
-    radar = Radar(cfg.radar, clock=now_fn) if cfg.radar.enabled else None
-
-    class SimPose(PoseSource):
-        def get(self, now):
-            return world.pose()
-
-    pipe = Pipeline(cfg, camera, None, audio, SimPose(cfg.mount), 0.0,
-                    ultrasonic=ultra, radar=radar, read_hw=False)
+    if fps:
+        specs = specs or SimSpecs.from_config(cfg or load_config(None))
+        specs.process_fps = fps
+    session = SimSession(sc, cfg, specs=specs, seed=seed, audio=audio, echo=echo)
     if echo:
         print(f"\n=== {sc.name}: {sc.description}")
-    dt = 1.0 / fps
-    steps = int(sc.duration * fps)
-    for _ in range(steps):
-        world.step(dt)
-        clock["t"] = world.t
-        audio.set_time(world.t)
-        pose = world.pose()
-        frame = world.render(pose)
-        if ultra is not None:
-            ultra.push(world.ultrasonic(), t=world.t)
-        if radar is not None:
-            radar.push(world.radar_targets(), t=world.t)
-        res = pipe.step(frame, world.t, detections=world.detections())
+
+    def each(world, pipe, frame, res, aud):
         if on_frame is not None:
-            on_frame(world, pipe, frame, res, audio)
+            on_frame(world, pipe, frame, res, aud)
         if show:
             import cv2
             from .hud import draw
             img = draw(frame, pipe.ground, res.tracks, res.scene, res.status, pipe.recent,
-                       cfg.corridor.half_width_m)
+                       session.cfg.corridor.half_width_m)
             cv2.imshow("SoundVision sim", img)
-            if cv2.waitKey(int(dt * 1000)) & 0xFF == ord("q"):
-                break
-    heard = " | ".join(audio.texts()).lower()
-    missing = [p for p in sc.expect if p.lower() not in heard]
-    present = [p for p in sc.forbid if p.lower() in heard]
-    # no phrase may be repeated within 3 seconds (audio spam)
-    spoken = [(t, txt) for t, kind, txt in audio.events if kind in ("URGENT", "WARNING", "INFO", "SYSTEM")]
-    repeats = sorted({b for (ta, a), (tb, b) in
-                      ((x, y) for i, x in enumerate(spoken) for y in spoken[i + 1:])
-                      if a == b and tb - ta < 3.0})
-    if repeats:
-        present.append(f"repeated: {repeats}")
-    passed = not missing and not present
+            cv2.waitKey(int(session.dt * 1000))
+
+    session.run(each)
+    passed, missing, present = session.verdict()
     if echo:
-        verdict = "PASS" if passed else "FAIL"
         extra = []
         if missing:
             extra.append(f"missing {missing}")
         if present:
             extra.append(f"should not say {present}")
-        print(f"--- {verdict} {sc.name} {'; '.join(extra)}")
-    pipe.close()
-    return passed, audio
+        print(f"--- {'PASS' if passed else 'FAIL'} {sc.name} {'; '.join(extra)}")
+        for line in session.metrics.summary():
+            print(f"    {line}")
+    session.close()
+    return passed, session.audio
 
 
 def run_sim(arg: str, cfg: Config, show: bool) -> int:

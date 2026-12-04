@@ -106,6 +106,7 @@ class Scenario:
     bounce_deg: float = 1.5                  # chest bounce while walking
     events: List[Tuple[float, Callable[["SimWorld"], None]]] = field(default_factory=list)
     expect: List[str] = field(default_factory=list)       # phrases that must be heard
+    expect_depth: List[str] = field(default_factory=list) # extra phrases in depth mode only
     forbid: List[str] = field(default_factory=list)       # phrases that must not be heard
 
 
@@ -250,6 +251,32 @@ class SimWorld:
         pts = np.stack([u, v], axis=1).astype(np.int32)
         cv2.fillConvexPoly(img, pts, colour)
 
+    def depth_map(self, shape: Tuple[int, int] = (96, 128)) -> np.ndarray:
+        """What a depth model on the AI HAT+ would output: relative depth with an
+        unknown scale and offset, about 3% noise. Like the camera, it does not
+        see glass. Call after render() so the pose matches the frame."""
+        mh, mw = shape
+        W, H = self.cam.width, self.cam.height
+        vv, uu = np.mgrid[0:mh, 0:mw].astype(np.float64)
+        uu, vv = (uu + 0.5) * W / mw, (vv + 0.5) * H / mh
+        z = self.ground.ground_depth(uu, vv)
+        z = np.where(np.isfinite(z), np.minimum(z, 40.0), 40.0)
+        p, h = self.ground.pitch, self.ground.h
+        for o in sorted(self.sc.objects, key=lambda o: -o.forward):
+            if not self._active(o) or not o.visible:
+                continue
+            box = self._box(o)
+            if box is None:
+                continue
+            x1, y1, x2, y2 = box
+            c1, c2 = int(x1 * mw / W), int(np.ceil(x2 * mw / W))
+            r1, r2 = int(y1 * mh / H), int(np.ceil(y2 * mh / H))
+            drop = h - (o.bottom + o.height / 2)
+            zo = max(0.2, o.forward * math.cos(p) + drop * math.sin(p))
+            z[r1:r2, c1:c2] = np.minimum(z[r1:r2, c1:c2], zo)
+        noise = np.random.default_rng(int(self.t * 1000) + 7).normal(1.0, 0.03, z.shape)
+        return 0.35 * z * noise + 0.8
+
     def detections(self) -> List[Detection]:
         """What the detector reports: misses small objects sometimes, boxes
         jitter, and results arrive `detect_latency_frames` frames late."""
@@ -382,6 +409,11 @@ def scenarios() -> Dict[str, Scenario]:
         Scenario("paving_lines", "Flat paving with lines every 30 cm: must not be called steps.",
                  duration=4.0, user_speed=0.8, tiles_at=1.0,
                  forbid=["steps"]),
+        Scenario("signboard", "A signboard at head height, which YOLO does not recognise.",
+                 duration=4.5, user_speed=0.8,
+                 objects=[SimObject(None, 4.5, 0.1, width=1.2, height=0.5, bottom=1.5,
+                                    colour=(40, 90, 200))],
+                 expect=["obstacle"], expect_depth=["at head height"]),
         Scenario("blocked", "Something covers the lens.",
                  duration=4.0, user_speed=0.0, dark=True,
                  expect=["view blocked"], forbid=["path clear"]),

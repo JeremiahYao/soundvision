@@ -14,12 +14,14 @@ from .tts import SpeechCache
 
 
 class OfflineAudio(RecordingAudio):
-    def __init__(self, cfg: AudioConfig, sample_rate: int = 48000):
+    def __init__(self, cfg: AudioConfig, sample_rate: int = 48000,
+                 speech: Optional[SpeechCache] = None):
         super().__init__(echo=False)
         self.cfg = cfg
         self.sr = sample_rate
         self.tones = make_tones(sample_rate)
-        self.speech = SpeechCache(sample_rate, cfg.voice_path, cfg.espeak_fallback, cfg.cache_dir)
+        self.speech = speech or SpeechCache(sample_rate, cfg.voice_path, cfg.espeak_fallback,
+                                            cfg.cache_dir)
         self.reset()
 
     def reset(self) -> None:
