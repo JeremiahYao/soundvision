@@ -327,7 +327,7 @@ class Renderer:
         d = ImageDraw.Draw(img, "RGBA")
         for x, y, t, c in labels:
             tw = d.textlength(t, font=F_TEXT)
-            ty = y - 24 if y - 24 >= 38 else y + 4
+            ty = y - 24 if y - 24 >= 38 else max(y + 4, 38)    # never under the title bar
             d.rectangle([x, ty, x + tw + 8, ty + 22], fill=(0, 0, 0, 160))
             d.text((x + 4, ty), t, font=F_TEXT, fill=(c[2], c[1], c[0]))
         d.rectangle([0, 0, CAM_W, 34], fill=(0, 0, 0, 140))
