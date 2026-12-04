@@ -126,6 +126,13 @@ class SceneBuilder:
         us = self.ultrasonic_obstacle(ultrasonic_m, now)
         if us is not None:
             match = self._closest_corridor(obstacles, us.forward_m, max_lateral=0.6)
+            if match is None:
+                # A camera object straight ahead whose distance is unreliable (feet out
+                # of view) or further than the echo is most likely the same thing.
+                ahead = [o for o in obstacles if o.in_corridor and not o.behind
+                         and abs(o.lateral_m) <= 0.6
+                         and (o.distance_is_max or o.forward_m > us.forward_m)]
+                match = min(ahead, key=lambda o: o.forward_m) if ahead else None
             if match is not None:
                 # same object: the ultrasonic distance is the more accurate one
                 match.forward_m = min(match.forward_m, us.forward_m)

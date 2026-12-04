@@ -184,10 +184,34 @@ python -m soundvision --sim all
 python -m soundvision --sim bicycle_fast --show
 python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
 python -m soundvision --video walk.mp4     # a recorded walk
-python -m pytest                           # 47 tests
+python -m pytest                           # 48 tests
 ```
 
 In the debug window: `w` = what's ahead, `b` = battery, `m` = quiet mode, `q` = quit.
+
+### The simulator
+
+`--sim` runs the real pipeline code in a simulated world built from the real
+hardware specs (`SimSpecs` in `soundvision/sim.py`, plus `config.yaml`):
+
+* **Camera:** 640×480, 120° lens, at your camera height and tilt.
+* **Chest movement:** chest bounce while walking, and tilt-sensor noise.
+* **Detector:** misses small, far objects more often, boxes jitter, and results
+  arrive one frame late (like the Pi at 15 fps).
+* **Ultrasonic sensor:** beam cone, about 10 readings a second, accuracy
+  ±(1 cm + 0.3%), echoes off the ground.
+* **Radar:** 6 m range, ±60° field of view, 10 reports a second, about 7 cm noise.
+
+Change a setting in `config.yaml` (e.g. `mount.camera_height_m`) and the
+simulation changes with it. Every scenario also fails if a phrase is repeated
+within 3 seconds, which catches audio spam.
+
+`python tools/make_demo.py` renders a demo video with sound (needs ffmpeg).
+
+What it **can** check: geometry, timing, time to collision, alert wording,
+priorities and repeats. What it **cannot** check: how well YOLO detects real
+people, bikes and traffic lights in real light, glare, rain or at night. That
+needs real recordings and real testing.
 
 ## Settings
 
@@ -206,9 +230,12 @@ tune after user testing:
 * **Battery level is an estimate.** The power bank can't report its charge to the
   Pi, so the estimate assumes a full charge at start-up and uses
   `monitors.average_power_w`. Warnings come at 30%, 15% and 5% of that estimate.
-* **Steps and zebra detection** look for patterns on flat ground and are tuned on
-  simulated scenes only. Tune and test them on real steps and crossings, with a
-  spotter.
+* **Steps** are found by fitting a staircase model (riser height and tread
+  depth) to edges on the ground. In simulation, rising stairs are recognised at
+  about 1-2 m, and flat paving lines at any spacing are never called steps.
+  Going-down steps and kerbs are not detected (design doc: v2). Tune and test on
+  real stairs, with a spotter.
+* **Zebra crossing** detection is tuned on simulated scenes only.
 * **The traffic light** is read by colour and needs several frames to agree. It
   never says it is safe to cross.
 * **The rear radar** has not yet been checked outdoors. The design document asks
@@ -239,7 +266,7 @@ soundvision/
   modules/          traffic light, zebra crossing, steps
   sim.py            simulated world and scenarios
   hud.py            debug window
-tools/              check_hardware.py, calibrate_camera.py
+tools/              check_hardware.py, calibrate_camera.py, make_demo.py
 deploy/             install.sh, soundvision.service
 tests/              unit tests and every simulated scenario
 ```

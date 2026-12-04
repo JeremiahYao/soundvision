@@ -123,28 +123,81 @@ def step_edges(bev: np.ndarray, corridor_half: float) -> List[float]:
     return sorted(edges)
 
 
-def looks_like_steps(edges: Sequence[float]) -> Tuple[bool, Optional[float]]:
-    """Three or more edges with stair-like, fairly regular spacing."""
-    if len(edges) < 3:
+def _stair_grid():
+    # Real stairs: risers about 0.10-0.20 m, treads about 0.24-0.40 m.
+    r = np.arange(0.10, 0.205, 0.005)
+    d = np.arange(0.24, 0.405, 0.005)
+    rr, dd = np.meshgrid(r, d, indexing="ij")
+    return rr.ravel(), dd.ravel()
+
+
+_R, _D = _stair_grid()
+_FLAT_D = np.arange(0.10, 1.50, 0.004)
+
+
+def _score(pred: np.ndarray, f0: float, rest: np.ndarray):
+    """Score each hypothesis row of predicted edge positions against observed edges."""
+    tol = 0.05 + 0.02 * rest                                    # (n,)
+    dist = np.abs(pred[:, :, None] - rest[None, None, :])       # (H, P, n)
+    explained = dist.min(axis=1) < tol[None, :]                 # (H, n)
+    n_expl = explained.sum(axis=1)
+    unexplained = rest.size - n_expl
+    in_view = np.isfinite(pred) & (pred > f0 + 0.05) & (pred < rest.max() + 0.1)
+    seen = dist.min(axis=2) < (0.05 + 0.02 * np.where(np.isfinite(pred), pred, 0.0))
+    unseen = (in_view & ~seen).sum(axis=1)
+    return n_expl - 0.7 * unexplained - 0.4 * unseen, n_expl
+
+
+def fit_stairs(edges: Sequence[float], camera_height: float, max_steps: int = 25):
+    """Compare a staircase model with a flat-lines model for edges seen in the
+    flat-ground bird's-eye view.
+
+    A staircase starting at f0 with tread depth d and riser height r has edges
+    (bottom and top of each riser) at forward f0 + k*d and heights k*r and
+    (k+1)*r. Seen through the flat-ground view, an edge at height z appears at
+    (f0 + k*d) * h / (h - z), so rising stairs spread out with distance, while
+    flat paint or paving lines stay evenly spaced.
+    Returns (riser, tread, f0, stair_score, flat_score, edges_explained) or None.
+    """
+    e = np.asarray(sorted(x for x in edges if x > 0.5), dtype=np.float64)
+    if e.size < 3:
+        return None
+    h = camera_height
+    best = None
+    flat_best = -1e9
+    k = np.arange(max_steps)
+    for start in range(min(2, e.size - 2)):
+        f0 = e[start]
+        rest = e[start + 1:]
+        # staircase hypotheses
+        lvl = np.repeat(k, 2) + np.tile([0, 1], max_steps)     # height level of each edge
+        kk = np.repeat(k, 2)
+        z = _R[:, None] * lvl[None, :]
+        base = f0 + _D[:, None] * kk[None, :]
+        pred = np.where(z < h - 0.25, base * h / np.maximum(h - z, 0.05), np.inf)
+        pred[:, 0] = np.inf                                     # the first edge is f0 itself
+        pred = np.where(pred <= BEV_FORWARD[1], pred, np.inf)
+        score, n_expl = _score(pred, f0, rest)
+        i = int(np.argmax(score))
+        if best is None or score[i] > best[3]:
+            best = (float(_R[i]), float(_D[i]), float(f0), float(score[i]), int(n_expl[i]))
+        # flat, evenly spaced lines (paving, paint)
+        fpred = f0 + _FLAT_D[:, None] * k[None, 1:]
+        fpred = np.where(fpred <= BEV_FORWARD[1], fpred, np.inf)
+        fscore, _ = _score(fpred, f0, rest)
+        flat_best = max(flat_best, float(fscore.max()))
+    r, d, f0, sc, n = best
+    return r, d, f0, sc, flat_best, n
+
+
+def looks_like_steps(edges: Sequence[float], camera_height: float = 1.3) -> Tuple[bool, Optional[float]]:
+    """Steps going up: the edges fit a staircase clearly better than flat lines."""
+    fit = fit_stairs(edges, camera_height)
+    if fit is None:
         return False, None
-    gaps = np.diff(np.asarray(edges))
-    ok_gaps = (gaps >= 0.18) & (gaps <= 0.6)
-    best_run, run, start, best_start = 0, 0, 0, 0
-    for i, ok in enumerate(ok_gaps):
-        if ok:
-            if run == 0:
-                start = i
-            run += 1
-            if run > best_run:
-                best_run, best_start = run, start
-        else:
-            run = 0
-    if best_run < 2:
-        return False, None
-    run_gaps = gaps[best_start:best_start + best_run]
-    if np.std(run_gaps) > 0.35 * np.mean(run_gaps):
-        return False, None
-    return True, float(edges[best_start])
+    r, d, f0, score, flat_score, n = fit
+    ok = n >= 4 and score >= 3.0 and score >= flat_score + 2.0
+    return ok, (f0 if ok else None)
 
 
 class _Persistence:
@@ -202,7 +255,7 @@ class GroundPatternModule:
             elif not any(self.zebra.hist):
                 self.zebra_on = False
         if self.cfg.steps:
-            ok, dist = looks_like_steps(step_edges(bev, self.corridor.half_width_m + 0.2))
+            ok, dist = looks_like_steps(step_edges(bev, self.corridor.half_width_m + 0.2), ground.h)
             stable = self.steps.add(ok and not self.zebra_on)
             if stable and not self.steps_on:
                 self.steps_on = True

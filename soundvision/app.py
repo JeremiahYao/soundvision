@@ -205,8 +205,9 @@ def _show_hud(cfg, pipe, frame, res, events, key_events) -> bool:
 # ---------------------------------------------------------------------------
 # Simulation
 
-def run_scenario(name: str, cfg: Optional[Config] = None, fps: float = 15.0,
-                 echo: bool = True, show: bool = False):
+def run_scenario(name: str, cfg: Optional[Config] = None, fps: Optional[float] = None,
+                 echo: bool = True, show: bool = False, on_frame=None, seed: int = 1,
+                 audio=None):
     """Run one scenario in virtual time. Returns (passed, RecordingAudio)."""
     from .audio import RecordingAudio
     from .pipeline import Pipeline
@@ -222,8 +223,9 @@ def run_scenario(name: str, cfg: Optional[Config] = None, fps: float = 15.0,
     now_fn = lambda: clock["t"]  # noqa: E731
 
     camera = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
-    world = SimWorld(sc, cfg, camera)
-    audio = RecordingAudio(echo=echo)
+    world = SimWorld(sc, cfg, camera, seed=seed)
+    fps = fps or world.specs.process_fps
+    audio = audio or RecordingAudio(echo=echo)
     ultra = Ultrasonic(cfg.ultrasonic, clock=now_fn) if cfg.ultrasonic.enabled else None
     radar = Radar(cfg.radar, clock=now_fn) if cfg.radar.enabled else None
 
@@ -248,6 +250,8 @@ def run_scenario(name: str, cfg: Optional[Config] = None, fps: float = 15.0,
         if radar is not None:
             radar.push(world.radar_targets(), t=world.t)
         res = pipe.step(frame, world.t, detections=world.detections())
+        if on_frame is not None:
+            on_frame(world, pipe, frame, res, audio)
         if show:
             import cv2
             from .hud import draw
@@ -259,6 +263,13 @@ def run_scenario(name: str, cfg: Optional[Config] = None, fps: float = 15.0,
     heard = " | ".join(audio.texts()).lower()
     missing = [p for p in sc.expect if p.lower() not in heard]
     present = [p for p in sc.forbid if p.lower() in heard]
+    # no phrase may be repeated within 3 seconds (audio spam)
+    spoken = [(t, txt) for t, kind, txt in audio.events if kind in ("URGENT", "WARNING", "INFO", "SYSTEM")]
+    repeats = sorted({b for (ta, a), (tb, b) in
+                      ((x, y) for i, x in enumerate(spoken) for y in spoken[i + 1:])
+                      if a == b and tb - ta < 3.0})
+    if repeats:
+        present.append(f"repeated: {repeats}")
     passed = not missing and not present
     if echo:
         verdict = "PASS" if passed else "FAIL"

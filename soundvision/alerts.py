@@ -42,6 +42,9 @@ class AlertEngine:
         self._warn_key: Optional[str] = None
         self._warn_side: Optional[str] = None
         self._warn_rank: Optional[float] = None
+        self._warn_seen = -1e9                  # last time a warning obstacle was present
+        self._last_beep: Optional[BeepState] = None
+        self._announced: Dict[str, Tuple[float, float]] = {}  # label|side -> (time, rank)
         self._clear_since: Optional[float] = None
         self._had_warning = False
         self._last_alert: Optional[Alert] = None
@@ -129,7 +132,9 @@ class AlertEngine:
             close = o.forward_m <= self.a.urgent_distance_m and o.closing_mps > 0.2
             if o.ttc_s <= self.a.urgent_ttc_s and (fast or close):
                 key = "urgent:" + o.key
-                if self._ready(key, self.a.urgent_cooldown_s, now) and now - self._last_urgent_any > 1.0:
+                # one "stop" is enough: no second one for a few seconds, whatever triggered it
+                if self._ready(key, self.a.urgent_cooldown_s, now) and \
+                        now - self._last_urgent_any >= self.a.urgent_cooldown_s:
                     self._mark(key, now)
                     self._last_urgent_any = now
                     self._emit(out, Alert(Priority.URGENT, key, ["stop"], tone="urgent",
@@ -146,29 +151,43 @@ class AlertEngine:
                                           tone="rear", pan=0.0, interrupt=True, created=now))
                 break
 
-        # 3. WARNING: nearest obstacle in the walking corridor
+        # 3. WARNING: nearest obstacle in the walking corridor.
+        # Hysteresis stops jitter at the edge switching beeps on and off: a
+        # warning starts inside warn_dist, ends only beyond warn_dist + 0.5 m,
+        # and survives a detector miss of up to 0.6 s.
         warn_dist = self.a.quiet_warn_distance_m if self.quiet else self.a.warn_distance_m
+        active = self._warn_key is not None
+        limit = warn_dist + (0.5 if active else 0.0)
         beep: Optional[BeepState] = None
-        nearest = corridor[0] if corridor and corridor[0].forward_m <= warn_dist else None
+        nearest = corridor[0] if corridor and corridor[0].forward_m <= limit else None
         if nearest is not None:
             self._had_warning = True
+            self._warn_seen = now
             span = max(warn_dist - self.a.very_close_m, 0.1)
             frac = clamp((nearest.forward_m - self.a.very_close_m) / span, 0.0, 1.0)
             beep = BeepState(self.a.beep_fast_s + frac * (self.a.beep_slow_s - self.a.beep_fast_s),
                              self.pan_for(nearest))
-            key = nearest.key
+            self._last_beep = beep
+            self._warn_key, self._warn_side = nearest.key, nearest.side
+            # Announce by what the user hears (label + side), not by track id, so a
+            # re-detected person is not announced again with the same words.
+            say_key = f"{nearest.label}|{nearest.side}"
             rank = self.distance_rank(nearest)
-            changed = key != self._warn_key or nearest.side != self._warn_side
-            closer = (not changed and self._warn_rank is not None and rank < self._warn_rank)
-            if changed or closer or self._ready("warn:" + key, self.a.warn_repeat_s, now):
-                self._warn_key, self._warn_side, self._warn_rank = key, nearest.side, rank
-                self._mark("warn:" + key, now)
-                self._emit(out, Alert(Priority.WARNING, "warn:" + key,
+            last = self._announced.get(say_key)
+            fresh = last is None or now - last[0] >= self.a.warn_repeat_s
+            closer = last is not None and rank < last[1]
+            if fresh or closer:
+                self._announced[say_key] = (now, rank)
+                self._warn_rank = rank
+                self._emit(out, Alert(Priority.WARNING, "warn:" + nearest.key,
                                       self.describe(nearest, scene.free_sides),
                                       tone=None, pan=self.pan_for(nearest), interrupt=True,
                                       created=now))
+        elif active and now - self._warn_seen <= 0.6:
+            beep = self._last_beep          # brief detector miss: keep beeping
         else:
             self._warn_key = self._warn_side = self._warn_rank = None
+            self._last_beep = None
 
         # 4. SYSTEM: device status ("fail loudly")
         for ev in status.events:

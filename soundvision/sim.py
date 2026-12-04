@@ -24,6 +24,48 @@ from .types import Detection, Pose
 
 
 @dataclass
+class SimSpecs:
+    """How the simulated hardware behaves, taken from the parts' datasheets
+    and from config.yaml (so changing a setting changes the simulation)."""
+    process_fps: float = 15.0          # frames the Pi pipeline handles per second
+    detect_latency_frames: int = 1     # detections arrive one processed frame late
+    # Detector (YOLO on the AI HAT+): small/far objects are missed more often.
+    min_box_px: float = 12.0
+    p_detect_small: float = 0.3
+    p_detect_medium: float = 0.8
+    p_detect_large: float = 0.97
+    box_jitter_px: float = 2.0
+    # A02YYUW: 3-450 cm, about 10 readings/s, accuracy +-(1 cm + 0.3%).
+    ultra_period_s: float = 0.1
+    ultra_max_m: float = 4.5
+    # HLK-LD2450: about 10 frames/s, +-60 deg wide, about 0.15 m accuracy.
+    radar_period_s: float = 0.1
+    radar_half_fov_deg: float = 60.0
+    radar_range_m: float = 6.0
+    radar_noise_m: float = 0.07
+    # MPU-6050 after the filter.
+    imu_noise_deg: float = 0.3
+
+    @classmethod
+    def from_config(cls, cfg: Config) -> "SimSpecs":
+        return cls(ultra_max_m=cfg.ultrasonic.max_m, radar_range_m=cfg.radar.max_range_m)
+
+    def describe(self, cfg: Config, cam: CameraModel) -> List[str]:
+        return [
+            f"Camera: {cam.width}x{cam.height}, {cfg.camera.diag_fov_deg:.0f} deg lens "
+            f"({math.degrees(cam.hfov_rad):.0f} x {math.degrees(cam.vfov_rad):.0f} deg), "
+            f"{cfg.mount.camera_height_m:.2f} m high, tilted {cfg.mount.nominal_pitch_deg:.0f} deg down",
+            f"Processing: {self.process_fps:.0f} frames/s, detections {self.detect_latency_frames} frame late, "
+            f"small objects missed more often",
+            f"Ultrasonic A02YYUW: {cfg.ultrasonic.min_m:.2f}-{self.ultra_max_m:.1f} m, "
+            f"{1 / self.ultra_period_s:.0f} readings/s, beam +-{cfg.ultrasonic.half_beam_deg:.0f} deg, ground echoes",
+            f"Rear radar HLK-LD2450: {self.radar_range_m:.0f} m, +-{self.radar_half_fov_deg:.0f} deg, "
+            f"{1 / self.radar_period_s:.0f} frames/s, +-{self.radar_noise_m * 100:.0f} cm noise",
+            f"Tilt sensor MPU-6050: chest bounce while walking, +-{self.imu_noise_deg:.1f} deg noise",
+        ]
+
+
+@dataclass
 class SimObject:
     class_id: Optional[int]          # None = not something the detector knows (pole, glass)
     forward: float
@@ -58,6 +100,7 @@ class Scenario:
     rear: List[RearObject] = field(default_factory=list)
     zebra_at: Optional[float] = None         # forward distance of the first stripe at t=0
     steps_at: Optional[float] = None
+    tiles_at: Optional[float] = None         # flat lines every 0.3 m (paving), must NOT be "steps"
     dark: bool = False
     pitch_deg: float = 10.0
     bounce_deg: float = 1.5                  # chest bounce while walking
@@ -67,20 +110,34 @@ class Scenario:
 
 
 class SimWorld:
-    def __init__(self, scenario: Scenario, cfg: Config, camera: CameraModel, seed: int = 1):
+    def __init__(self, scenario: Scenario, cfg: Config, camera: CameraModel, seed: int = 1,
+                 specs: Optional[SimSpecs] = None):
         self.sc = scenario
         self.cfg = cfg
         self.cam = camera
+        self.specs = specs or SimSpecs.from_config(cfg)
         self.ground = GroundModel(camera, cfg.mount.camera_height_m)
         self.t = 0.0
         self.travelled = 0.0
         self.rng = random.Random(seed)
         self._events = sorted(scenario.events, key=lambda e: e[0])
+        self._det_queue: List[List[Detection]] = []
+        self._us_next, self._us_value = 0.0, None
+        self._radar_next, self._radar_value = 0.0, []
 
     def pose(self) -> Pose:
         bounce = math.radians(self.sc.bounce_deg) * math.sin(2 * math.pi * 1.8 * self.t)
-        return Pose(math.radians(self.sc.pitch_deg) + (bounce if self.sc.user_speed > 0 else 0.0),
-                    0.0, from_imu=True, timestamp=self.t)
+        if self.sc.user_speed <= 0:
+            bounce = 0.0
+        noise = math.radians(self.specs.imu_noise_deg) * math.sin(37.0 * self.t + 1.3)
+        return Pose(math.radians(self.sc.pitch_deg) + bounce + noise, 0.0, from_imu=True,
+                    timestamp=self.t)
+
+    def true_pose(self) -> Pose:
+        bounce = math.radians(self.sc.bounce_deg) * math.sin(2 * math.pi * 1.8 * self.t)
+        if self.sc.user_speed <= 0:
+            bounce = 0.0
+        return Pose(math.radians(self.sc.pitch_deg) + bounce, 0.0, from_imu=True, timestamp=self.t)
 
     def step(self, dt: float) -> None:
         self.t += dt
@@ -90,7 +147,7 @@ class SimWorld:
             o.lateral += o.v_lateral * dt
         for r in self.sc.rear:
             if self.t >= r.appear_at:
-                r.distance = max(0.2, r.distance - r.closing * dt)
+                r.distance -= r.closing * dt     # goes past the user once below zero
         while self._events and self._events[0][0] <= self.t:
             _, fn = self._events.pop(0)
             fn(self)
@@ -116,7 +173,7 @@ class SimWorld:
             return None
         return (max(0.0, x1), max(0.0, y1), min(W - 1.0, x2), min(H - 1.0, y2))
 
-    def render(self, pose: Pose) -> np.ndarray:
+    def render(self, pose: Pose, draw_objects: bool = True) -> np.ndarray:
         import cv2
 
         self.ground.set_pose(pose)
@@ -139,11 +196,15 @@ class SimWorld:
                 f0 = start + k * 1.0
                 self._ground_quad(img, f0, f0 + 0.5, -2.5, 2.5, (235, 235, 235))
         if self.sc.steps_at is not None:
-            start = self.sc.steps_at - self.travelled
-            for k in range(6):
+            self._stairs(img, self.sc.steps_at - self.travelled)
+        if self.sc.tiles_at is not None:
+            start = self.sc.tiles_at - self.travelled
+            for k in range(14):
                 f0 = start + k * 0.3
-                self._ground_quad(img, f0, f0 + 0.04, -1.0, 1.0, (30, 30, 30))
+                self._ground_quad(img, f0, f0 + 0.03, -1.2, 1.2, (45, 45, 45))
         for o in sorted(self.sc.objects, key=lambda o: -o.forward):
+            if not draw_objects:
+                break
             if not self._active(o) or not o.visible:
                 continue
             box = self._box(o)
@@ -156,6 +217,26 @@ class SimWorld:
                 cy = y1 + (y2 - y1) // 4 if o.light == "red" else y2 - (y2 - y1) // 4
                 cv2.circle(img, ((x1 + x2) // 2, cy), max(2, (x2 - x1) // 3), lit, -1)
         return img
+
+    def _stairs(self, img, start: float, n: int = 6, tread: float = 0.30, riser: float = 0.15,
+                half: float = 1.0) -> None:
+        """A real staircase going up: risers (darker) and treads (lighter)."""
+        import cv2
+        quads = []
+        for k in range(n):
+            f = start + k * tread
+            z0, z1 = k * riser, (k + 1) * riser
+            if f < 0.4:
+                continue
+            quads.append((f, [(f, -half, z0), (f, half, z0), (f, half, z1), (f, -half, z1)], (70, 70, 70)))
+            quads.append((f + tread / 2, [(f, -half, z1), (f, half, z1), (f + tread, half, z1),
+                                          (f + tread, -half, z1)], (150, 150, 150)))
+        for _, quad, colour in sorted(quads, key=lambda q: -q[0]):   # far to near
+            f, l, z = zip(*quad)
+            u, v, ok = self.ground.project(list(f), list(l), list(z))
+            if not np.all(ok):
+                continue
+            cv2.fillConvexPoly(img, np.stack([u, v], axis=1).astype(np.int32), colour)
 
     def _ground_quad(self, img, f0, f1, l0, l1, colour) -> None:
         import cv2
@@ -170,6 +251,9 @@ class SimWorld:
         cv2.fillConvexPoly(img, pts, colour)
 
     def detections(self) -> List[Detection]:
+        """What the detector reports: misses small objects sometimes, boxes
+        jitter, and results arrive `detect_latency_frames` frames late."""
+        sp = self.specs
         out = []
         for o in self.sc.objects:
             if not self._active(o) or not o.visible or o.class_id is None:
@@ -177,37 +261,76 @@ class SimWorld:
             box = self._box(o)
             if box is None:
                 continue
-            j = 1.5
+            h = box[3] - box[1]
+            if h < sp.min_box_px:
+                p = sp.p_detect_small
+            elif h < 2.5 * sp.min_box_px:
+                p = sp.p_detect_medium
+            else:
+                p = sp.p_detect_large
+            if self.rng.random() > p:
+                continue
+            j = sp.box_jitter_px
             box = tuple(b + self.rng.uniform(-j, j) for b in box)
             if box[2] - box[0] < 3 or box[3] - box[1] < 3:
                 continue
-            out.append(Detection(box=box, score=0.8, class_id=o.class_id))
-        return out
+            out.append(Detection(box=box, score=round(0.5 + 0.45 * p, 2), class_id=o.class_id))
+        self._det_queue.append(out)
+        if len(self._det_queue) > sp.detect_latency_frames:
+            return self._det_queue.pop(0)
+        return []
 
     def ultrasonic(self) -> Optional[float]:
-        """Nearest object in a narrow beam straight ahead (glass included)."""
+        """A02YYUW reading: nearest thing inside the beam cone (glass included),
+        else the echo off the ground, else an out-of-range value. ~10 per second."""
+        if self.t < self._us_next and self._us_value is not None:
+            return self._us_value
+        self._us_next = self.t + self.specs.ultra_period_s
+        h = self.cfg.mount.camera_height_m
+        axis = self.true_pose().pitch_rad + math.radians(self.cfg.ultrasonic.mount_pitch_deg)
+        beam = math.radians(self.cfg.ultrasonic.half_beam_deg)
         best = None
         for o in self.sc.objects:
             if not self._active(o):
                 continue
-            if abs(o.lateral) - o.width / 2 > 0.3:
-                continue
-            if o.bottom > self.cfg.mount.camera_height_m + 0.3:
-                continue
-            if best is None or o.forward < best:
-                best = o.forward
-        if best is None or best > 4.5:
-            return 6.0   # nothing: sensor reports a long reading (dropped as out of range)
-        return best + self.rng.uniform(-0.02, 0.02)
+            f = o.forward
+            az = math.atan2(max(0.0, abs(o.lateral) - o.width / 2), f)
+            # elevation of the object's bottom/top relative to the (tilted) beam axis
+            e_bot = math.atan2(o.bottom - h, f) + axis
+            e_top = math.atan2(o.bottom + o.height - h, f) + axis
+            el = 0.0 if e_bot <= 0.0 <= e_top else min(abs(e_bot), abs(e_top))
+            if math.hypot(az, el) <= beam and (best is None or f < best):
+                best = f
+        if best is None:
+            low_edge = axis + beam
+            if low_edge > math.radians(2.0):
+                echo = h / math.sin(low_edge)
+                if echo <= self.specs.ultra_max_m:
+                    best = echo
+        if best is None:
+            self._us_value = self.specs.ultra_max_m + 1.5   # nothing: out of range
+        else:
+            acc = 0.01 + 0.003 * best
+            self._us_value = best + self.rng.uniform(-acc, acc)
+        return self._us_value
 
     def radar_targets(self) -> List[RadarTarget]:
+        """LD2450 report: targets within range and +-60 deg, with noise, ~10 per second."""
+        sp = self.specs
+        if self.t < self._radar_next:
+            return self._radar_value
+        self._radar_next = self.t + sp.radar_period_s
         out = []
         for r in self.sc.rear:
-            if self.t < r.appear_at:
+            if self.t < r.appear_at or r.distance > sp.radar_range_m or r.distance < 0.3:
                 continue
+            if abs(math.degrees(math.atan2(r.lateral, r.distance))) > sp.radar_half_fov_deg:
+                continue
+            d = r.distance + self.rng.gauss(0.0, sp.radar_noise_m)
             # sensor faces backward: its +x is the user's left
-            out.append(RadarTarget(x_mm=int(-r.lateral * 1000), y_mm=int(r.distance * 1000),
+            out.append(RadarTarget(x_mm=int(-r.lateral * 1000), y_mm=int(d * 1000),
                                    speed_cms=0, resolution_mm=360))
+        self._radar_value = out
         return out
 
 
@@ -253,9 +376,12 @@ def scenarios() -> Dict[str, Scenario]:
         Scenario("zebra", "Walking up to a zebra crossing.",
                  duration=4.0, user_speed=0.8, zebra_at=4.0,
                  expect=["zebra crossing"]),
-        Scenario("steps", "Steps ahead in the walking path.",
-                 duration=3.0, user_speed=0.5, steps_at=3.0,
+        Scenario("steps", "A staircase going up, 3 m ahead.",
+                 duration=4.5, user_speed=0.5, steps_at=3.0,
                  expect=["steps"]),
+        Scenario("paving_lines", "Flat paving with lines every 30 cm: must not be called steps.",
+                 duration=4.0, user_speed=0.8, tiles_at=1.0,
+                 forbid=["steps"]),
         Scenario("blocked", "Something covers the lens.",
                  duration=4.0, user_speed=0.0, dark=True,
                  expect=["view blocked"], forbid=["path clear"]),
