@@ -1,0 +1,201 @@
+"""HLK-LD2450 24 GHz radar on the upper back, facing backward (UART, 256000 baud).
+
+Report frame (30 bytes):
+    AA FF 03 00 | target1 (8) | target2 (8) | target3 (8) | 55 CC
+Each target: x, y, speed, resolution as little-endian 16-bit values.
+x, y (mm) and speed (cm/s) use sign-magnitude: top bit set = positive.
+An all-zero slot means no target.
+
+Sources disagree on which speed sign means "approaching", so closing speed is
+worked out from how the distance changes instead of trusting the sign.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Tuple
+
+from ..config import RadarConfig
+from ..types import Obstacle
+
+log = logging.getLogger(__name__)
+
+HEADER = b"\xAA\xFF\x03\x00"
+TAIL = b"\x55\xCC"
+FRAME_LEN = 30
+
+
+def decode_sm16(lo: int, hi: int) -> int:
+    """Sign-magnitude 16-bit value used by the LD2450 (top bit set = positive)."""
+    mag = ((hi & 0x7F) << 8) | lo
+    return mag if (hi & 0x80) else -mag
+
+
+@dataclass
+class RadarTarget:
+    x_mm: int          # + = right of the sensor (seen from the sensor)
+    y_mm: int          # distance out from the sensor
+    speed_cms: int     # as reported (sign meaning not trusted)
+    resolution_mm: int
+
+    @property
+    def distance_m(self) -> float:
+        return math.hypot(self.x_mm, self.y_mm) / 1000.0
+
+
+class LD2450Parser:
+    def __init__(self):
+        self.buf = bytearray()
+
+    def feed(self, data: bytes) -> List[List[RadarTarget]]:
+        """Return the target lists of all complete frames in data."""
+        self.buf.extend(data)
+        frames: List[List[RadarTarget]] = []
+        while True:
+            start = self.buf.find(HEADER)
+            if start < 0:
+                # keep the last 3 bytes in case a header is split across reads
+                if len(self.buf) > 3:
+                    del self.buf[:-3]
+                break
+            if start > 0:
+                del self.buf[:start]
+            if len(self.buf) < FRAME_LEN:
+                break
+            frame = bytes(self.buf[:FRAME_LEN])
+            if frame[28:30] != TAIL:
+                del self.buf[:1]  # false header; resync
+                continue
+            del self.buf[:FRAME_LEN]
+            targets = []
+            for i in range(3):
+                o = 4 + i * 8
+                chunk = frame[o:o + 8]
+                if not any(chunk):
+                    continue
+                targets.append(RadarTarget(
+                    x_mm=decode_sm16(chunk[0], chunk[1]),
+                    y_mm=decode_sm16(chunk[2], chunk[3]),
+                    speed_cms=decode_sm16(chunk[4], chunk[5]),
+                    resolution_mm=chunk[6] | (chunk[7] << 8),
+                ))
+            frames.append(targets)
+        return frames
+
+
+class _RearTrack:
+    def __init__(self, tid: int):
+        self.id = tid
+        self.history: deque = deque(maxlen=15)  # (t, distance, lateral)
+
+    def closing_speed(self, window_s: float = 0.8) -> float:
+        pts = [p for p in self.history if self.history[-1][0] - p[0] <= window_s]
+        if len(pts) < 3:
+            return 0.0
+        t0 = pts[0][0]
+        ts = [p[0] - t0 for p in pts]
+        ds = [p[1] for p in pts]
+        n = len(ts)
+        mt, md = sum(ts) / n, sum(ds) / n
+        var = sum((t - mt) ** 2 for t in ts)
+        if var < 1e-6:
+            return 0.0
+        slope = sum((t - mt) * (d - md) for t, d in zip(ts, ds)) / var
+        return -slope
+
+
+class Radar:
+    """Keeps short tracks of rear targets and reports approaching ones."""
+
+    def __init__(self, cfg: RadarConfig, clock: Callable[[], float] = time.monotonic):
+        self.cfg = cfg
+        self.clock = clock
+        self.parser = LD2450Parser()
+        self._lock = threading.Lock()
+        self._tracks: Dict[int, _RearTrack] = {}
+        self._next_id = 1
+        self._last_frame_t = -1e9
+        self.reader = None
+
+    def start(self) -> "Radar":
+        from .serial_reader import SerialReader
+        self.reader = SerialReader(self.cfg.port, self.cfg.baudrate, self._on_bytes,
+                                   name="radar").start()
+        return self
+
+    def stop(self) -> None:
+        if self.reader:
+            self.reader.stop()
+
+    def _on_bytes(self, data: bytes) -> None:
+        for targets in self.parser.feed(data):
+            self.push(targets)
+
+    def push(self, targets: List[RadarTarget], t: Optional[float] = None) -> None:
+        now = self.clock() if t is None else t
+        with self._lock:
+            self._last_frame_t = now
+            # user frame: behind = negative forward; sensor's right = user's left
+            points = [(tg.distance_m, -tg.x_mm / 1000.0) for tg in targets
+                      if 0.1 < tg.distance_m <= self.cfg.max_range_m]
+            # nearest-neighbour association with existing tracks
+            unmatched = dict(self._tracks)
+            for dist, lat in points:
+                best, best_d = None, 0.8
+                for tid, tr in unmatched.items():
+                    _, pd, pl = tr.history[-1]
+                    d = math.hypot(dist - pd, lat - pl)
+                    if d < best_d:
+                        best, best_d = tid, d
+                if best is None:
+                    tr = _RearTrack(self._next_id)
+                    self._next_id += 1
+                    self._tracks[tr.id] = tr
+                else:
+                    tr = unmatched.pop(best)
+                tr.history.append((now, dist, lat))
+            for tid, tr in list(self._tracks.items()):
+                if now - tr.history[-1][0] > 1.0:
+                    del self._tracks[tid]
+
+    def is_working(self, now: float) -> bool:
+        return now - self._last_frame_t <= self.cfg.stale_s
+
+    def obstacles(self, now: float) -> List[Obstacle]:
+        out: List[Obstacle] = []
+        with self._lock:
+            tracks = list(self._tracks.values())
+        for tr in tracks:
+            t, dist, lat = tr.history[-1]
+            if now - t > self.cfg.stale_s:
+                continue
+            closing = tr.closing_speed()
+            ttc = dist / closing if closing > 0.05 else float("inf")
+            out.append(Obstacle(source="radar", label="something", forward_m=-dist,
+                                lateral_m=lat, in_corridor=False, closing_mps=closing,
+                                ttc_s=ttc, track_id=tr.id, behind=True))
+        return out
+
+    def approaching(self, now: float) -> List[Obstacle]:
+        return [o for o in self.obstacles(now)
+                if o.closing_mps >= self.cfg.min_closing_mps and o.ttc_s <= self.cfg.alert_ttc_s]
+
+
+def encode_frame(targets: List[Tuple[int, int, int]]) -> bytes:
+    """Build a report frame from (x_mm, y_mm, speed_cms) tuples (for tests/sim)."""
+    def enc(v: int) -> bytes:
+        mag = min(abs(int(v)), 0x7FFF)
+        hi = (mag >> 8) | (0x80 if v >= 0 else 0)
+        return bytes([mag & 0xFF, hi])
+    body = b""
+    for i in range(3):
+        if i < len(targets):
+            x, y, s = targets[i]
+            body += enc(x) + enc(y) + enc(s) + (360).to_bytes(2, "little")
+        else:
+            body += b"\x00" * 8
+    return HEADER + body + TAIL

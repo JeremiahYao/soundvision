@@ -1,0 +1,47 @@
+# SoundVision v1 settings. Only change what you need; every other setting
+# keeps the default listed in soundvision/config.py.
+
+mount:
+  camera_height_m: 1.30        # lens height above the ground while standing (measure it)
+  user_height_m: 1.70
+  nominal_pitch_deg: 10.0      # camera tilt used if the tilt sensor stops working
+  imu_pitch_offset_deg: 0.0    # set with: python tools/check_hardware.py imu
+
+detector:
+  backend: hailo
+  # Installed by "sudo apt install hailo-all". Any Hailo-8L detection HEF with
+  # NMS built in works (e.g. yolov8n.hef / yolov11n.hef from the Hailo Model Zoo).
+  hef_path: /usr/share/hailo-models/yolov8s_h8l.hef
+
+depth:
+  mode: geometry               # "geometry" (fast) or "hailo" (depth model on the AI HAT+)
+  hef_path: models/scdepthv3.hef
+
+ultrasonic:
+  enabled: true
+  port: /dev/ttyAMA0           # GPIO 14/15 (pins 8/10)
+  mount_pitch_deg: 0.0         # if the sensor is mounted level while the camera tilts down 10 deg, use -10
+
+radar:
+  enabled: true                # rear radar (listed as v2 in the design doc)
+  port: /dev/ttyAMA2           # GPIO 4/5 (pins 7/29)
+
+imu:
+  enabled: true
+  axes: "x,y,z"                # forward,right,down - check with tools/check_hardware.py imu
+
+buttons:
+  ahead_pin: 17                # round button, pin 11
+  mode_pin: 27                 # square button, pin 13
+
+audio:
+  device: USB                  # part of the USB sound card's name
+  volume: 0.8
+  voice_path: voices/en_US-amy-medium.onnx
+
+alerts:
+  distance_style: bands        # "bands" (very close / near / far) or "metres"
+
+monitors:
+  battery_wh: 72               # UGREEN Nexode 20000 mAh
+  average_power_w: 8.0         # measure with a USB-C power meter and update

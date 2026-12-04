@@ -1,0 +1,71 @@
+"""systemd integration: tell systemd we started and are still alive.
+
+With WatchdogSec= in the service file, systemd restarts SoundVision if the
+main loop freezes for that long. If the program crashes, Restart=always
+brings it back, and on the next start the user hears "SoundVision restarted".
+"""
+from __future__ import annotations
+
+import os
+import socket
+import time
+from pathlib import Path
+
+
+def sd_notify(message: str) -> bool:
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return False
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.connect(addr)
+            sock.sendall(message.encode())
+        return True
+    except OSError:
+        return False
+
+
+class Watchdog:
+    def __init__(self, enabled: bool = True, interval_s: float = 2.0):
+        self.enabled = enabled
+        self.interval_s = interval_s
+        self._last = 0.0
+
+    def ready(self) -> None:
+        if self.enabled:
+            sd_notify("READY=1")
+
+    def ping(self) -> None:
+        if not self.enabled:
+            return
+        now = time.monotonic()
+        if now - self._last >= self.interval_s:
+            self._last = now
+            sd_notify("WATCHDOG=1")
+
+    def stopping(self) -> None:
+        if self.enabled:
+            sd_notify("STOPPING=1")
+
+
+class CrashMarker:
+    """A file that exists while running; if it is still there at start-up,
+    the previous run did not exit cleanly."""
+
+    def __init__(self, log_dir: str):
+        self.path = Path(log_dir) / "running.marker"
+
+    def previous_run_crashed(self) -> bool:
+        return self.path.exists()
+
+    def set(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(str(time.time()))
+
+    def clear(self) -> None:
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass

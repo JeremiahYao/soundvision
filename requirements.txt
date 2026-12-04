@@ -1,0 +1,8 @@
+# For running on a laptop (python -m soundvision --laptop / --sim) and the tests.
+numpy>=1.24
+opencv-python>=4.8
+PyYAML>=6.0
+sounddevice>=0.4
+piper-tts>=1.2
+ultralytics>=8.3      # laptop detector only; not needed for --sim or the tests
+pytest>=7.0

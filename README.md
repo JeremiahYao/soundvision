@@ -1,0 +1,245 @@
+# SoundVision v1
+
+A chest-worn device that warns white-cane users about obstacles the cane
+misses: head- and chest-height obstacles, things moving toward them, steps and
+traffic lights. It runs on a **Raspberry Pi 5 (1GB) with the Raspberry Pi AI HAT+
+(13 TOPS, Hailo-8L)**. This is a full rewrite for the v1 hardware; the old Jetson
+code stays in `soundvision-backend-v4`.
+
+It follows the *SoundVision Product Design Document*: v1 includes everything in
+its "core functions" list and nothing from "out of scope" (no OCR, voice control
+or map navigation).
+
+| Design document (v1) | Where it lives |
+|---|---|
+| Obstacle alerts with distance, incl. head/chest height | `perception.py`, `depth.py` (corridor check), `alerts.py` |
+| Direction (left/ahead/right) and open space | `perception.py` (`free_sides`), `alerts.py` |
+| Warnings for things moving toward the user (time to collision) | `tracker.py`, `perception.py` |
+| Traffic light status ("appears red", never "safe to cross") | `modules/traffic_light.py` |
+| Step detection, with obstacle masking | `modules/ground_patterns.py` |
+| Zebra crossing | `modules/ground_patterns.py` |
+| "Path clear" only when confident | `alerts.py` (`_path_clear`) |
+| Newest-frame capture, no lag | `capture.py` |
+| Tones for urgent, Piper speech for detail, panned left/right, urgent interrupts | `audio/` |
+| View blocked, heat, frame rate, battery, crash watchdog | `monitors.py`, `watchdog.py`, `deploy/soundvision.service` |
+| Tilt correction from the IMU, "adjust device" | `sensors/imu.py`, `monitors.py` |
+| Buttons: what's ahead / battery / quiet mode | `sensors/buttons.py`, `alerts.py` |
+| Rear radar (listed as v2; on/off switch) | `sensors/radar.py` |
+| Forward ultrasonic (catches glass and poles) | `sensors/ultrasonic.py` |
+
+## How it works
+
+Each camera frame goes through:
+
+1. **Capture** the newest frame (older ones are dropped).
+2. **Detect** objects on the AI HAT+ (YOLO with NMS on the chip).
+3. **Track** each object across frames.
+4. **Distance**: where the object touches the ground, using camera height and
+   the tilt sensor (`geometry` mode). Optionally, the AI HAT+ depth model,
+   scaled to metres automatically from the ground (`hailo` mode).
+5. **Walking corridor**: is it in the user's path, or crossing into it?
+   In `hailo` depth mode this also catches things YOLO doesn't know (poles,
+   barriers, signboards, branches).
+6. **Ultrasonic** straight ahead, merged with the camera (glass doors).
+7. **Time to collision** = distance ÷ closing speed. The growth of the box is
+   also used, which still works when an object's feet are out of view.
+8. **Specialist modules**: traffic light, zebra crossing, steps.
+9. **Monitors**: view blocked, lens dirty, low light, heat, frame rate, battery, tilt.
+10. **Alert engine**: picks what to say, removes repeats, interrupts for urgent.
+11. **Audio**: tones and speech, panned left or right.
+
+### What the user hears
+
+| Priority | When | Sound | Example |
+|---|---|---|---|
+| Urgent | Collision likely within ~1.5 s | Sharp triple tone, then "stop"; interrupts everything | Bicycle closing fast |
+| Warning | Obstacle in the walking corridor within 3 m | Beeps that speed up as it gets closer, panned to its side, plus a short phrase. The phrase repeats when the distance band gets closer | "Person ahead left, near, space on right" |
+| Warning | Something closing fast from behind (radar) | Low falling tone | "Approaching from behind" |
+| System | Device status | Two falling notes, then speech | "View blocked", "Battery 15 percent", "Adjust device" |
+| Info | Useful context | Calm speech | "Traffic light appears red", "Steps near", "Path clear" |
+
+Distances are spoken as bands (very close < 1 m, near < 2 m, far) because
+single-camera distances are approximate. Set `alerts.distance_style: metres`
+to hear "about 2 metres" instead.
+
+**"Path clear"** is only said after a warning, once the corridor has been
+empty for 3 s, and only when a sensor that can see unknown objects vouches for
+it (the ultrasonic sensor, or the depth model). If neither is working, the
+device never says "path clear".
+
+### Controls
+
+| Button | Press | Hold |
+|---|---|---|
+| Round (GPIO 17) | What's ahead | Battery estimate |
+| Square (GPIO 27) | Quiet mode on/off (warns only within 1.5 m) | 3 s: shut down |
+
+Every press is confirmed by a click.
+
+## Wiring
+
+All parts connect to the Pi 5's 40-pin header (it passes through the AI HAT+'s
+stacking header). Pin numbers are the physical pins; GPIO numbers are BCM.
+
+| Part | Part pin | Pi pin |
+|---|---|---|
+| Camera (Waveshare Pi5-IMX219-120) | ribbon cable | CAM/DISP 0 connector |
+| AI HAT+ | PCIe ribbon + stacking header | PCIe connector, all 40 pins |
+| Ultrasonic A02YYUW | VCC | 3.3 V (pin 1) |
+| | GND | GND (pin 6) |
+| | TX | GPIO 15 / RXD0 (pin 10) |
+| | RX | leave unconnected (gives filtered readings) |
+| Rear radar HLK-LD2450 | 5V | 5 V (pin 2) |
+| | GND | GND (pin 9) |
+| | TX | GPIO 5 / RXD2 (pin 29) |
+| | RX | GPIO 4 / TXD2 (pin 7), optional |
+| Tilt sensor GY-521 | VCC | 3.3 V (pin 17) |
+| | GND | GND (pin 14) |
+| | SDA | GPIO 2 (pin 3) |
+| | SCL | GPIO 3 (pin 5) |
+| Round button | one leg / other leg | GPIO 17 (pin 11) / GND (pin 20) |
+| Square button | one leg / other leg | GPIO 27 (pin 13) / GND (pin 25) |
+| Earpiece | 3.5 mm plug | Cytron USB TRRS audio adapter, any USB port |
+| Power | built-in USB-C cable | UGREEN power bank to the Pi's USB-C |
+
+Check the wire colours against each part's own datasheet before powering up.
+Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
+
+## Setting up the Pi
+
+1. Flash **Raspberry Pi OS (64-bit) Lite**. Use the release that the Raspberry Pi
+   AI HAT+ documentation lists as supported.
+2. Copy this folder to the Pi (`git clone` your repo) and run:
+   ```bash
+   cd soundvision-v1
+   bash deploy/install.sh
+   sudo reboot
+   ```
+   This installs the Hailo software, camera, GPIO and audio packages, and
+   enables I2C plus two UARTs (`dtparam=uart0=on` on GPIO 14/15 and
+   `dtoverlay=uart2-pi5` on GPIO 4/5). It also creates a Python environment,
+   downloads the Piper voice and sets SoundVision to start at boot.
+3. Check every part:
+   ```bash
+   ~/soundvision-venv/bin/python tools/check_hardware.py all
+   ```
+   The individual checks are `camera`, `hailo`, `imu`, `ultrasonic`, `radar`,
+   `buttons` and `audio`.
+4. **Fit it** (once per person):
+   * Measure the lens height while standing and set `mount.camera_height_m`.
+   * Run `tools/check_hardware.py imu`:
+     * Tilt the unit nose-down: pitch should go up.
+     * Lower its right side: roll should go up.
+     * If either goes the wrong way, change `imu.axes` (e.g. `"x,-y,-z"`).
+     * Then wear it, stand straight, and set `mount.imu_pitch_offset_deg` so the
+       reading matches the camera's real tilt.
+   * Mount the ultrasonic sensor **level**. If it is tilted down with the
+     camera, its beam reaches the ground at about 2 m. The code ignores that
+     ground echo, but it can then only see about 2 m ahead.
+5. Optional, but better distances near the picture edges:
+   `tools/calibrate_camera.py --square-mm 25` with a printed chessboard.
+
+### Models
+
+* **Detector (default):** `/usr/share/hailo-models/yolov8s_h8l.hef`, installed by
+  `hailo-all`. Any Hailo-8L **detection** HEF with NMS built in works, for example
+  `yolov8n` or `yolov11n` from the Hailo Model Zoo (HAILO8L, object detection).
+  Point `detector.hef_path` at it.
+* **Depth model** (only for `depth.mode: hailo`): download `scdepthv3` for
+  HAILO8L from the Hailo Model Zoo and save it as `models/scdepthv3.hef`.
+  `check_hardware.py hailo` shows its speed.
+* A HEF has to match the installed HailoRT version. If `check_hardware.py hailo`
+  reports a version error, download the HEF from the Model Zoo release that
+  matches `hailortcli --version`.
+
+### Distance modes
+
+| | `geometry` (default) | `hailo` |
+|---|---|---|
+| How | Where an object touches the ground, from camera height and tilt | Depth model, scaled to metres from the ground every frame |
+| Catches things YOLO doesn't know | Only straight ahead, via ultrasonic | Yes, anywhere in the corridor, any height |
+| "Space on left/right" | Not said (can't be sure) | Said |
+| Speed | Fastest | Depth runs every 2nd frame |
+
+Try both in testing. This answers the design document's open question about
+replacing MiDaS.
+
+## Running
+
+```bash
+sudo systemctl start soundvision           # what happens at boot
+journalctl -u soundvision -f               # live log
+~/soundvision-venv/bin/python -m soundvision --show   # by hand, with a debug window (needs a screen)
+```
+
+Every alert is written as text to `logs/alerts.log`. No images or video are ever
+saved (the camera test tools save one picture, which you should delete).
+
+### Without the Pi
+
+```bash
+pip install -r requirements.txt
+python -m soundvision --sim list           # simulated scenarios, no hardware at all
+python -m soundvision --sim all
+python -m soundvision --sim bicycle_fast --show
+python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
+python -m soundvision --video walk.mp4     # a recorded walk
+python -m pytest                           # 47 tests
+```
+
+In the debug window: `w` = what's ahead, `b` = battery, `m` = quiet mode, `q` = quit.
+
+## Settings
+
+All settings and their defaults are in `soundvision/config.py`, with comments.
+Change them in `config.yaml`, not in the code. The ones you are most likely to
+tune after user testing:
+
+* `alerts.urgent_ttc_s` (1.5): how early "stop" comes.
+* `alerts.warn_distance_m` (3.0): when the beeps start.
+* `corridor.half_width_m` (0.45): how wide the walking corridor is.
+* `detector.score_threshold` (0.35): lower means fewer misses but more false alarms.
+* `monitors.average_power_w` (8.0): measure it so the battery estimate is right.
+
+## Known limits
+
+* **Battery level is an estimate.** The power bank can't report its charge to the
+  Pi, so the estimate assumes a full charge at start-up and uses
+  `monitors.average_power_w`. Warnings come at 30%, 15% and 5% of that estimate.
+* **Steps and zebra detection** look for patterns on flat ground and are tuned on
+  simulated scenes only. Tune and test them on real steps and crossings, with a
+  spotter.
+* **The traffic light** is read by colour and needs several frames to agree. It
+  never says it is safe to cross.
+* **The rear radar** has not yet been checked outdoors. The design document asks
+  whether it gives at least 1 s warning for a bicycle.
+* **YOLO licence:** YOLOv8/YOLO11 weights are AGPL-3.0. That's fine for research
+  and competitions; get a licence or switch models before selling.
+* **What v1 can't do:** it can't see past a person standing right in front, and
+  it doesn't decide when to cross. It supplements the cane and never replaces it.
+
+## Project layout
+
+```
+soundvision/
+  app.py            entry point, live loop, simulator runner
+  pipeline.py       one frame through every stage
+  config.py         all settings with defaults
+  geometry.py       camera model, ground plane, bird's-eye view
+  capture.py        Picamera2 / OpenCV, newest frame only
+  detector.py       Hailo and Ultralytics detectors
+  hailo_runtime.py  shared HailoRT device and output parsing
+  depth.py          depth model, ground-plane scaling, corridor scan
+  tracker.py        tracking, closing speed, looming time to collision
+  perception.py     obstacles from camera + depth + ultrasonic + radar
+  alerts.py         what to say and when
+  monitors.py       view, heat, frame rate, battery, tilt
+  audio/            tones, speech cache (Piper / espeak-ng), mixer
+  sensors/          ultrasonic, radar, IMU, buttons
+  modules/          traffic light, zebra crossing, steps
+  sim.py            simulated world and scenarios
+  hud.py            debug window
+tools/              check_hardware.py, calibrate_camera.py
+deploy/             install.sh, soundvision.service
+tests/              unit tests and every simulated scenario
+```
