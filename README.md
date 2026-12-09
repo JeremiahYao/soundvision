@@ -99,8 +99,12 @@ stacking header). Pin numbers are the physical pins; GPIO numbers are BCM.
 | | SCL | GPIO 3 (pin 5) |
 | Round button | one leg / other leg | GPIO 17 (pin 11) / GND (pin 20) |
 | Square button | one leg / other leg | GPIO 27 (pin 13) / GND (pin 25) |
-| Earpiece | 3.5 mm plug | Cytron USB TRRS audio adapter, any USB port |
+| Earpiece | 3.5 mm plug | USB-A sound card with one TRRS jack (e.g. UGREEN), any USB-A port |
 | Power | built-in USB-C cable | UGREEN power bank to the Pi's USB-C |
+
+Connectors: the A02YYUW ends in a PH2.0 4-pin plug and the LD2450 has a small
+4-pin socket, so each needs an adapter cable to female jumper wires (or the
+cable that comes with the part). The GY-521's header pins usually need soldering.
 
 Check the wire colours against each part's own datasheet before powering up.
 Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
