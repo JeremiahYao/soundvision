@@ -102,6 +102,7 @@ class Code:
         self.viz = importlib.import_module("soundvision.viz")
         self.recording = importlib.import_module("soundvision.audio.recording")
         self.geometry = importlib.import_module("soundvision.geometry")
+        self.tts = importlib.import_module("soundvision.audio.tts")
         self.folder = folder
 
 
@@ -511,7 +512,7 @@ class App:
                     urllib.request.urlretrieve(base + fn, part)
                     part.replace(vdir / fn)     # only a complete file gets the real name
                 try:
-                    import piper  # noqa: F401
+                    self.code.tts._piper_voice_class()
                 except ImportError:
                     self.messages.put(("log", ("Voice saved. Now run: pip install piper-tts  (then restart)", "SYSTEM")))
                     return

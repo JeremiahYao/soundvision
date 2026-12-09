@@ -13,6 +13,17 @@ sudo apt update
 sudo apt install -y hailo-all python3-picamera2 python3-opencv python3-numpy \
   python3-gpiozero python3-venv libportaudio2 espeak-ng i2c-tools
 
+echo "== Compressed memory (zram), so the 1 GB Pi has room to spare"
+if swapon --show=NAME --noheadings 2>/dev/null | grep -q zram; then
+  echo "  zram already on"
+else
+  sudo apt install -y zram-tools
+  # Up to half the RAM as compressed swap, used before any swap file on the SD card.
+  printf 'ALGO=zstd\nPERCENT=50\nPRIORITY=100\n' | sudo tee /etc/default/zramswap >/dev/null
+  sudo systemctl enable zramswap
+  sudo systemctl restart zramswap || echo "  zram starts after the reboot"
+fi
+
 echo "== I2C (tilt sensor) and two UARTs (ultrasonic, radar)"
 add_line() { grep -qxF "$1" "$CONFIG" || echo "$1" | sudo tee -a "$CONFIG" >/dev/null; }
 add_line "dtparam=i2c_arm=on"

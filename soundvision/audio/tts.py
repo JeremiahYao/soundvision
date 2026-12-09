@@ -9,12 +9,14 @@ Backends, tried in order: Piper (piper-tts), espeak-ng, none (text only).
 """
 from __future__ import annotations
 
+import gc
 import hashlib
 import io
 import logging
 import shutil
 import subprocess
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Dict, Iterable, Optional
@@ -55,17 +57,38 @@ def trim_silence(x: np.ndarray, sr: int, level: float = 0.01, keep_s: float = 0.
     return x[max(0, idx[0] - k): min(x.size, idx[-1] + k)]
 
 
+def _piper_voice_class():
+    """PiperVoice from piper-tts; the module was renamed from piper to piper_tts."""
+    try:
+        from piper_tts import PiperVoice  # type: ignore
+    except ImportError:
+        from piper import PiperVoice  # type: ignore  # pip install piper-tts
+    return PiperVoice
+
+
 class PiperBackend:
     name = "piper"
 
     def __init__(self, voice_path: str):
-        from piper import PiperVoice  # pip install piper-tts
+        PiperVoice = _piper_voice_class()
 
         if not voice_path or not Path(voice_path).is_file():
             raise FileNotFoundError(f"Piper voice not found: {voice_path}")
+        self.voice_path = voice_path
         self.voice = PiperVoice.load(voice_path)
 
+    def unload(self) -> None:
+        """Free the voice's memory; the next synth() loads it again."""
+        if self.voice is not None:
+            self.voice = None
+            gc.collect()
+            log.info("voice unloaded to free memory")
+
     def synth(self, text: str):
+        if self.voice is None:
+            t0 = time.monotonic()
+            self.voice = _piper_voice_class().load(self.voice_path)
+            log.info("voice reloaded in %.1f s for %r", time.monotonic() - t0, text)
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
             if hasattr(self.voice, "synthesize_wav"):      # piper-tts >= 1.3
@@ -150,8 +173,13 @@ class EspeakBackend:
 
 class SpeechCache:
     def __init__(self, sample_rate: int, voice_path: str = "", espeak_fallback: bool = True,
-                 cache_dir: str = "cache/speech"):
+                 cache_dir: str = "cache/speech", unload_idle_s: float = 0.0):
         self.sr = sample_rate
+        # Unload the voice this long after it was last used (0 = keep it loaded).
+        # Phrases already made are kept as audio, so only new phrases need it.
+        self.unload_idle_s = unload_idle_s
+        self._last_synth = 0.0
+        self._unload_timer: Optional[threading.Timer] = None
         self.backend = None
         try:
             self.backend = PiperBackend(voice_path)
@@ -206,7 +234,24 @@ class SpeechCache:
             except Exception as exc:
                 log.warning("speech synthesis failed for %r: %s", text, exc)
                 return None
+            finally:
+                self._last_synth = time.monotonic()
+        self._schedule_unload()
         return self._store(text, x, sr)
+
+    def _schedule_unload(self) -> None:
+        if self.unload_idle_s <= 0 or not hasattr(self.backend, "unload"):
+            return
+        if self._unload_timer is not None:
+            self._unload_timer.cancel()
+        self._unload_timer = threading.Timer(self.unload_idle_s, self._unload_if_idle)
+        self._unload_timer.daemon = True
+        self._unload_timer.start()
+
+    def _unload_if_idle(self) -> None:
+        with self._synth_lock:
+            if time.monotonic() - self._last_synth >= self.unload_idle_s * 0.99:
+                self.backend.unload()
 
     def _store(self, text: str, x: np.ndarray, sr: int) -> Optional[np.ndarray]:
         if x.size == 0:
@@ -242,6 +287,8 @@ class SpeechCache:
             for p in phrases:
                 self.get(p)
             log.info("speech cache ready (%d phrases)", len(phrases))
+            self._last_synth = time.monotonic()
+            self._schedule_unload()
 
         th = threading.Thread(target=run, name="speech-prewarm", daemon=True)
         th.start()

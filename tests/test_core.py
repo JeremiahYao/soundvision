@@ -211,3 +211,30 @@ def test_memory_monitor(tmp_path):
     assert st.low_memory and any(e.key == "memory" for e in st.events)
     m.mem_mb = 400.0
     assert not m.update(2.0, None, None).low_memory
+
+
+def test_voice_unloads_when_idle_and_reloads(tmp_path):
+    import time
+    import numpy as np
+    from soundvision.audio.tts import SpeechCache
+
+    class FakeVoice:
+        name = "fake"
+        def __init__(self):
+            self.loaded, self.loads = True, 1
+        def unload(self):
+            self.loaded = False
+        def synth(self, text):
+            if not self.loaded:
+                self.loaded, self.loads = True, self.loads + 1
+            return np.ones(4800, dtype=np.float32) * 0.5, 48000
+
+    sc = SpeechCache(48000, cache_dir=str(tmp_path), unload_idle_s=0.1)
+    sc.backend = sc_voice = FakeVoice()
+    assert sc.get("hello") is not None
+    time.sleep(0.3)
+    assert not sc_voice.loaded                      # freed after being idle
+    assert sc.get("hello") is not None              # saved phrase: no reload needed
+    assert not sc_voice.loaded
+    assert sc.get("new words") is not None          # new phrase: loads again
+    assert sc_voice.loads == 2

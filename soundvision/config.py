@@ -199,6 +199,9 @@ class AudioConfig:
     cache_dir: str = "cache/speech"
     # Gap between joined phrase fragments, in seconds.
     fragment_gap_s: float = 0.06
+    # Free the voice's memory once it has been unused this long (0 = never).
+    # Saved phrases, including "stop", keep playing; a new phrase reloads it.
+    unload_voice_idle_s: float = 60.0
 
 
 @dataclass

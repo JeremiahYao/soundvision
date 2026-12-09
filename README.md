@@ -289,9 +289,12 @@ tune after user testing:
   Aimed higher, it warns earlier about glass doors and head-height signs, but in
   the simulator it then calls door frames and covered-walkway roofs obstacles.
   Door side posts are not simulated, so check doorways on the real device.
-* **1 GB of RAM is untested.** `check_hardware.py system` reports free memory,
-  the log records it after start-up, and the device says "memory low" below
-  60 MB. Use Raspberry Pi OS Lite (no desktop).
+* **1 GB of RAM is untested.** To save memory, the voice unloads after 60 s
+  unused (saved phrases such as "stop" still play; a new phrase reloads it,
+  about a second's delay), and `install.sh` turns on compressed memory (zram).
+  `check_hardware.py system` reports free memory, the log records it after
+  start-up, and the device says "memory low" below 60 MB. Use Raspberry Pi OS
+  Lite (no desktop).
 * **Battery level is an estimate.** The power bank can't report its charge to the
   Pi, so the estimate assumes a full charge at start-up and uses
   `monitors.average_power_w`. Warnings come at 30%, 15% and 5% of that estimate.

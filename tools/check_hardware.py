@@ -250,6 +250,12 @@ def check_system() -> bool:
         (ok if free >= 300 else bad)(f"RAM {total:.0f} MB, {free:.0f} MB free before SoundVision starts "
                                     "(want 300+ on the 1 GB Pi: use Raspberry Pi OS Lite, no desktop)")
         good = free >= 300
+    try:
+        with open("/proc/swaps") as f:
+            zram = any(line.startswith("/dev/zram") for line in f)
+        (ok if zram else bad)("compressed memory (zram) " + ("on" if zram else "off: run deploy/install.sh"))
+    except OSError:
+        pass
     disk = shutil.disk_usage("/")
     gb = disk.free / 1e9
     (ok if gb >= 4 else bad)(f"SD card: {gb:.1f} GB free of {disk.total / 1e9:.0f} GB")
