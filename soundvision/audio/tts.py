@@ -257,7 +257,7 @@ def common_phrases() -> list:
               "approaching", "from behind", "traffic light", "appears red", "appears green",
               "appears amber", "unclear", "zebra crossing", "steps", "view blocked",
               "view unclear", "clean the lens", "low light", "system slow", "device hot",
-              "reduced performance", "power low", "adjust device", "camera not working",
+              "reduced performance", "power low", "memory low", "adjust device", "camera not working",
               "battery", "battery estimate", "quiet mode on", "quiet mode off",
               "nothing recognised ahead", "shutting down", "soundvision ready",
               "soundvision restarted", "object detection not available",

@@ -32,6 +32,8 @@ TITLES = {
     "clear_after_person": "Path clears",
     "paving_lines": "Paving lines (not steps)",
     "signboard": "A signboard at head height",
+    "doorway": "Doorway (frame above head)",
+    "covered_walkway": "Covered walkway (2.5 m roof)",
 }
 
 PRIORITY_RGB = {"URGENT": (235, 70, 60), "WARNING": (245, 165, 40),

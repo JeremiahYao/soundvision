@@ -159,11 +159,11 @@ Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
   `hailo-all`. Any Hailo-8L **detection** HEF with NMS built in works, for example
   `yolov8n` or `yolov11n` from the Hailo Model Zoo (HAILO8L, object detection).
   Point `detector.hef_path` at it.
-* **Depth model** (only for `depth.mode: hailo`): download `scdepthv3` for
-  HAILO8L from the Hailo Model Zoo and save it as `models/scdepthv3.hef`.
-  `check_hardware.py hailo` shows its speed. Its input is landscape, so the
-  portrait picture is padded rather than squeezed and the depth map is about
-  144 x 256.
+* **Depth model** (only for `depth.mode: hailo`): `deploy/install.sh` downloads
+  `scdepthv3` compiled for HAILO8L into `models/scdepthv3.hef`. If that fails,
+  get it from the Hailo Model Zoo yourself. `check_hardware.py hailo` shows its
+  speed. Its input is landscape, so the portrait picture is padded rather than
+  squeezed and the depth map is about 144 x 256.
 * A HEF has to match the installed HailoRT version. If `check_hardware.py hailo`
   reports a version error, download the HEF from the Model Zoo release that
   matches `hailortcli --version`.
@@ -285,6 +285,13 @@ tune after user testing:
 
 ## Known limits
 
+* **Ultrasonic aim.** Keep the ultrasonic sensor at the same tilt as the camera.
+  Aimed higher, it warns earlier about glass doors and head-height signs, but in
+  the simulator it then calls door frames and covered-walkway roofs obstacles.
+  Door side posts are not simulated, so check doorways on the real device.
+* **1 GB of RAM is untested.** `check_hardware.py system` reports free memory,
+  the log records it after start-up, and the device says "memory low" below
+  60 MB. Use Raspberry Pi OS Lite (no desktop).
 * **Battery level is an estimate.** The power bank can't report its charge to the
   Pi, so the estimate assumes a full charge at start-up and uses
   `monitors.average_power_w`. Warnings come at 30%, 15% and 5% of that estimate.

@@ -457,5 +457,17 @@ def scenarios() -> Dict[str, Scenario]:
                  duration=10.0, user_speed=0.0,
                  objects=[SimObject(0, 2.2, 0.0, vanish_at=4.0)],
                  expect=["person ahead", "path clear"]),
+        Scenario("doorway", "Walking through a doorway: the frame top (2.05 m) is above the head, "
+                 "so it must not be called an obstacle. (Side posts not modelled.)",
+                 duration=5.0, user_speed=0.8,
+                 objects=[SimObject(None, 3.0, 0.0, width=1.0, height=0.4, bottom=2.05,
+                                    colour=(120, 100, 80))],
+                 forbid=["obstacle", "stop"]),
+        Scenario("covered_walkway", "Walking under a covered walkway with a 2.5 m roof "
+                 "(roof beams every metre): no false obstacles overhead.",
+                 duration=5.0, user_speed=0.8,
+                 objects=[SimObject(None, float(d), 0.0, width=3.0, height=0.15, bottom=2.5,
+                                    colour=(150, 150, 150)) for d in range(1, 9)],
+                 forbid=["obstacle", "stop"]),
     ]
     return {sc.name: sc for sc in s}

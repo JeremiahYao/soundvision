@@ -261,6 +261,8 @@ class MonitorConfig:
     battery_usable_fraction: float = 0.8
     average_power_w: float = 8.0
     battery_warn_pct: List[int] = field(default_factory=lambda: [30, 15, 5])
+    # The Pi 5 has 1 GB of RAM: say "memory low" when less than this is free.
+    mem_warn_mb: float = 60.0
     adjust_hold_s: float = 3.0
 
 

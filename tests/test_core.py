@@ -195,3 +195,19 @@ def test_config_yaml_overrides(tmp_path):
     cfg = load_config(str(p))
     assert cfg.mount.camera_height_m == 1.2
     assert cfg.alerts.distance_style == "metres"
+
+
+def test_memory_monitor(tmp_path):
+    from soundvision.config import Config
+    from soundvision.monitors import Monitors, read_mem_available_mb
+    f = tmp_path / "meminfo"
+    f.write_text("MemTotal:  999424 kB\nMemFree: 1000 kB\nMemAvailable:   40960 kB\n")
+    assert read_mem_available_mb(str(f)) == 40.0
+    assert read_mem_available_mb(str(tmp_path / "missing")) is None
+    cfg = Config()
+    m = Monitors(cfg.monitors, cfg.mount, 0.0, read_hw=False)
+    m.mem_mb = 40.0
+    st = m.update(1.0, None, None)
+    assert st.low_memory and any(e.key == "memory" for e in st.events)
+    m.mem_mb = 400.0
+    assert not m.update(2.0, None, None).low_memory

@@ -41,6 +41,18 @@ def read_temperature() -> Optional[float]:
         return None
 
 
+def read_mem_available_mb(path: str = "/proc/meminfo") -> Optional[float]:
+    """Free memory the system can hand out (MemAvailable), in MB."""
+    try:
+        with open(path) as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 1024.0
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def read_throttled() -> Optional[int]:
     """Pi firmware flags: bit 0 = under-voltage now, bit 2 = throttled now."""
     try:
@@ -83,6 +95,8 @@ class Monitors:
         self._hw_next = 0.0
         self.temperature: Optional[float] = None
         self.throttled: Optional[int] = None
+        self.mem_mb: Optional[float] = None
+        self.mem_low_mb: Optional[float] = None     # lowest seen, for the log
         self._battery_warned: set = set()
         self._camera_last_ok = start_time
 
@@ -134,6 +148,11 @@ class Monitors:
             self._hw_next = now + 5.0
             self.temperature = read_temperature()
             self.throttled = read_throttled()
+            self.mem_mb = read_mem_available_mb()
+            if self.mem_mb is not None and (self.mem_low_mb is None or self.mem_mb < self.mem_low_mb):
+                self.mem_low_mb = self.mem_mb
+                if self.mem_mb < 2 * self.cfg.mem_warn_mb:
+                    log.warning("free memory down to %.0f MB", self.mem_mb)
         st.temperature_c = self.temperature
         st.hot = self.temperature is not None and self.temperature >= self.cfg.temp_warn_c
         if st.hot:
@@ -141,6 +160,11 @@ class Monitors:
         st.undervoltage = bool(self.throttled is not None and self.throttled & 0x1)
         if st.undervoltage:
             events.append(ModuleEvent("power", ["power low"], Priority.SYSTEM, "system"))
+
+        st.mem_available_mb = self.mem_mb
+        st.low_memory = self.mem_mb is not None and self.mem_mb < self.cfg.mem_warn_mb
+        if st.low_memory:
+            events.append(ModuleEvent("memory", ["memory low"], Priority.SYSTEM, "system"))
 
         st.battery_pct = self.battery_pct(now)
         for level in sorted(self.cfg.battery_warn_pct, reverse=True):
