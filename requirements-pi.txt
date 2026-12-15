@@ -1,0 +1,8 @@
+# Installed into a virtual environment made with --system-site-packages, so the
+# apt packages (hailo-all, python3-picamera2, python3-opencv, python3-gpiozero,
+# python3-numpy) stay visible. deploy/install.sh does all of this.
+sounddevice>=0.4
+smbus2>=0.4
+pyserial>=3.5
+piper-tts>=1.2
+PyYAML>=6.0

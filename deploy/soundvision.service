@@ -1,0 +1,21 @@
+[Unit]
+Description=SoundVision obstacle warning
+After=local-fs.target sound.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=__USER__
+SupplementaryGroups=audio video gpio i2c dialout
+WorkingDirectory=__DIR__
+ExecStart=__VENV__/bin/python -m soundvision --quiet-log
+Environment=PYTHONUNBUFFERED=1
+# Restart after a crash; restart if the main loop freezes for 15 s.
+Restart=always
+RestartSec=2
+WatchdogSec=15
+TimeoutStartSec=120
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

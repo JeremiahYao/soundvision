@@ -1,0 +1,192 @@
+"""Turns tracked detections and sensor readings into a list of obstacles.
+
+For each obstacle we work out:
+  * distance (forward) and side (lateral) in metres
+  * whether it is in, or will cross into, the walking corridor
+  * height band: low / body / head
+  * closing speed and time to collision (TTC = distance / closing speed)
+"""
+from __future__ import annotations
+
+import logging
+from typing import List, Optional, Sequence, Tuple
+
+from .config import Config
+from .depth import DepthPipeline, DepthResult
+from .geometry import GroundModel
+from .tracker import Track
+from .types import SPOKEN_LABELS, TRAFFIC_LIGHT_ID, Obstacle, Pose, Scene
+
+log = logging.getLogger(__name__)
+
+# A camera obstacle and an ultrasonic/depth reading closer than this are the same thing.
+MERGE_DISTANCE_M = 0.7
+
+
+class SceneBuilder:
+    def __init__(self, cfg: Config, ground: GroundModel, frame_size: Tuple[int, int]):
+        self.cfg = cfg
+        self.ground = ground
+        self.H, self.W = frame_size
+        self._us_history: List[Tuple[float, float]] = []
+
+    # -- camera objects ----------------------------------------------------
+    def _track_position(self, tr: Track, depth: Optional[DepthResult],
+                        depth_pipe: Optional[DepthPipeline]) -> Optional[Tuple[float, float, bool]]:
+        x1, y1, x2, y2 = tr.det.box
+        cu = (x1 + x2) / 2.0
+        cut_off = y2 >= self.H - 3
+        if depth is not None and depth.valid and depth_pipe is not None:
+            pos = depth_pipe.box_distance(depth, tr.det, (self.H, self.W), self.ground)
+            if pos is not None and pos[0] > 0.2:
+                return pos[0], pos[1], False
+        fwd, lat, ok = self.ground.ground_point(cu, y2)
+        if not bool(ok):
+            return None
+        return float(fwd), float(lat), bool(cut_off)
+
+    def _height_band(self, tr: Track, forward: float) -> str:
+        if forward <= 0.1:
+            return "body"
+        x1, y1, x2, y2 = tr.det.box
+        cu = (x1 + x2) / 2.0
+        top_h = float(self.ground.height_at(cu, y1, forward))
+        bottom_h = float(self.ground.height_at(cu, y2, forward))
+        if bottom_h > 1.0:
+            return "head"
+        if top_h < 0.6:
+            return "low"
+        return "body"
+
+    def camera_obstacles(self, tracks: Sequence[Track], now: float,
+                         depth: Optional[DepthResult] = None,
+                         depth_pipe: Optional[DepthPipeline] = None) -> List[Obstacle]:
+        cc = self.cfg.corridor
+        out = []
+        for tr in tracks:
+            if tr.class_id == TRAFFIC_LIGHT_ID or tr.class_id not in SPOKEN_LABELS:
+                continue
+            if tr.hits < 2:
+                continue  # ignore one-frame flickers
+            pos = self._track_position(tr, depth, depth_pipe)
+            if pos is None:
+                continue
+            fwd_raw, lat_raw, is_max = pos
+            if fwd_raw > cc.max_range_m + 3.0:
+                continue
+            x1, _, x2, _ = tr.det.box
+            tr.add_width(now, x2 - x1)
+            if is_max and tr.history:
+                # feet out of view: keep the last measured distance trend instead
+                fwd_raw = min(fwd_raw, tr.history[-1][1])
+            fwd, lat = tr.add_position(now, fwd_raw, lat_raw)
+            closing = tr.closing_speed()
+            lat_speed = tr.lateral_speed()
+            z = max(fwd, 0.3)
+            half_w = 0.5 * (x2 - x1) / self.ground.cam.fx * z
+            in_now = abs(lat) - half_w < cc.half_width_m and fwd < cc.max_range_m
+            ttc = fwd / closing if closing > 0.1 else float("inf")
+            loom = tr.looming_ttc()
+            if loom < ttc:
+                # growing box: trust the looming estimate (no distance needed)
+                ttc = loom
+                closing = max(closing, fwd / loom)
+            will_cross = False
+            if closing > 0.1 and ttc < 4.0:
+                lat_at = lat + lat_speed * ttc
+                will_cross = abs(lat_at) - half_w < cc.half_width_m + 0.2
+            out.append(Obstacle(
+                source="camera", label=SPOKEN_LABELS[tr.class_id], forward_m=fwd,
+                lateral_m=lat, in_corridor=bool(in_now or will_cross),
+                height_band=self._height_band(tr, fwd), closing_mps=closing, ttc_s=ttc,
+                track_id=tr.id, class_id=tr.class_id, distance_is_max=is_max))
+        return out
+
+    # -- ultrasonic ----------------------------------------------------------
+    def ultrasonic_obstacle(self, metres: Optional[float], now: float) -> Optional[Obstacle]:
+        if metres is None:
+            self._us_history = [p for p in self._us_history if now - p[0] < 0.3]
+            return None
+        self._us_history.append((now, metres))
+        self._us_history = [p for p in self._us_history if now - p[0] <= 0.8]
+        from .tracker import fit_slope
+        slope = fit_slope(self._us_history)
+        closing = -slope if slope is not None else 0.0
+        ttc = metres / closing if closing > 0.1 else float("inf")
+        return Obstacle(source="ultrasonic", label="obstacle", forward_m=metres, lateral_m=0.0,
+                        in_corridor=True, height_band="body", closing_mps=closing, ttc_s=ttc)
+
+    # -- everything together ----------------------------------------------------
+    def build(self, now: float, pose: Pose, tracks: Sequence[Track],
+              depth: Optional[DepthResult], depth_pipe: Optional[DepthPipeline],
+              ultrasonic_m: Optional[float], ultrasonic_working: bool,
+              radar_obstacles: Sequence[Obstacle]) -> Scene:
+        obstacles = self.camera_obstacles(tracks, now, depth, depth_pipe)
+
+        us = self.ultrasonic_obstacle(ultrasonic_m, now)
+        if us is not None:
+            match = self._closest_corridor(obstacles, us.forward_m, max_lateral=0.6)
+            if match is None:
+                # A camera object straight ahead whose distance is unreliable (feet out
+                # of view) or further than the echo is most likely the same thing.
+                ahead = [o for o in obstacles if o.in_corridor and not o.behind
+                         and abs(o.lateral_m) <= 0.6
+                         and (o.distance_is_max or o.forward_m > us.forward_m)]
+                match = min(ahead, key=lambda o: o.forward_m) if ahead else None
+            if match is not None:
+                # same object: the ultrasonic distance is the more accurate one
+                match.forward_m = min(match.forward_m, us.forward_m)
+                if match.closing_mps <= 0.1 < us.closing_mps:
+                    match.closing_mps, match.ttc_s = us.closing_mps, us.ttc_s
+            else:
+                obstacles.append(us)
+
+        depth_ok = depth is not None and depth.valid
+        if depth_ok and depth.corridor is not None:
+            if self._closest_corridor(obstacles, depth.corridor.forward_m) is None:
+                obstacles.append(depth.corridor)
+
+        obstacles.extend(radar_obstacles)
+
+        free = self._free_sides(obstacles, depth if depth_ok else None)
+        clear_range = self.cfg.alerts.clear_range_m
+        corridor_hits = [o for o in obstacles
+                         if o.in_corridor and not o.behind and o.forward_m < clear_range]
+        # "Path clear" needs a sensor that can see things YOLO doesn't know about.
+        can_vouch = depth_ok or ultrasonic_working
+        clear_confident = can_vouch and not corridor_hits
+        if depth_ok and depth.corridor_clear_to_m < clear_range:
+            clear_confident = False
+        return Scene(timestamp=now, obstacles=obstacles, free_sides=free,
+                     clear_confident=clear_confident, pose=pose)
+
+    def _closest_corridor(self, obstacles: Sequence[Obstacle], forward_m: float,
+                          max_lateral: float = 10.0) -> Optional[Obstacle]:
+        best, best_d = None, MERGE_DISTANCE_M
+        for o in obstacles:
+            if not o.in_corridor or o.behind or abs(o.lateral_m) > max_lateral:
+                continue
+            d = abs(o.forward_m - forward_m)
+            if d < best_d:
+                best, best_d = o, d
+        return best
+
+    def _free_sides(self, obstacles: Sequence[Obstacle], depth: Optional[DepthResult]) -> List[str]:
+        """Sides with open space. Only claimed when the depth map can see unknown objects."""
+        if depth is None:
+            return []
+        cc = self.cfg.corridor
+        left_blocked, right_blocked = depth.left_blocked, depth.right_blocked
+        for o in obstacles:
+            if o.behind or o.forward_m > 2.5:
+                continue
+            if -(cc.half_width_m + cc.side_width_m) < o.lateral_m <= -cc.half_width_m:
+                left_blocked = True
+            if cc.half_width_m <= o.lateral_m < cc.half_width_m + cc.side_width_m:
+                right_blocked = True
+        free = []
+        if not left_blocked:
+            free.append("left")
+        if not right_blocked:
+            free.append("right")
+        return free
