@@ -185,7 +185,8 @@ python -m soundvision --sim all
 python -m soundvision --sim bicycle_fast --show
 python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
 python -m soundvision --video walk.mp4     # a recorded walk
-python -m pytest                           # 52 tests (2 need a screen)
+python -m pytest                           # 83 tests (1 needs a screen)
+python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
 In the debug window: `w` = what's ahead, `b` = battery, `m` = quiet mode, `q` = quit.
@@ -262,17 +263,22 @@ tune after user testing:
 * `corridor.half_width_m` (0.45): how wide the walking corridor is.
 * `detector.score_threshold` (0.35): lower means fewer misses but more false alarms.
 * `monitors.average_power_w` (8.0): measure it so the battery estimate is right.
+* `modules.light_zoom` (false): second look for far-away traffic lights.
 
 ## Known limits
 
 * **Battery level is an estimate.** The power bank can't report its charge to the
   Pi, so the estimate assumes a full charge at start-up and uses
   `monitors.average_power_w`. Warnings come at 30%, 15% and 5% of that estimate.
-* **Steps** are found by fitting a staircase model (riser height and tread
-  depth) to edges on the ground. In simulation, rising stairs are recognised at
-  about 1-2 m, and flat paving lines at any spacing are never called steps.
-  Going-down steps and kerbs are not detected (design doc: v2). Tune and test on
-  real stairs, with a spotter.
+* **Steps** are found by fitting a staircase model (riser height, tread depth
+  and a small tilt-sensor error) to straight edges on the ground, at any angle
+  up to 35 degrees. Riser bottoms and tops must alternate light/dark, which
+  paving lines don't. On the harder test bench (`tools/bench_modules.py steps`:
+  faint concrete, narrow flights, stairs met at an angle, nosing strips, tilt
+  error, blur) all 160 staircases are announced, at a median of 1.9 m, and none
+  of 160 flat look-alikes (paving, tactile dots, railing shadows, kerbs, drain
+  grates) are called steps. That is simulation: test on real stairs, with a
+  spotter. Going-down steps and kerbs are not detected (design doc: v2).
 * **Zebra crossing** detection is tuned on simulated scenes only.
 * **Ultrasonic near the ground echo:** readings within 0.25 m of where the
   beam would hit the ground (about 2 m ahead at the default height and tilt) are
@@ -280,7 +286,17 @@ tune after user testing:
   until it is closer. The camera still sees it. The simulator shows this as
   "ignored: could be the ground".
 * **The traffic light** is read by colour and needs several frames to agree. It
-  never says it is safe to cross.
+  never says it is safe to cross, and never says green while red was seen in
+  the last 3 frames. The lamp is found by its colour (lit LEDs often record as
+  a white core with a coloured ring), background colours at the box edges are
+  ignored, and the colour must match where the lamp sits (red top, green
+  bottom). On 1,484 real traffic light crops it reads 90% correctly and says
+  "unclear" for the rest; it never named a wrong colour.
+* **Far-away traffic lights:** across a 15-20 m road a pedestrian signal is
+  only about 4 x 8 pixels at 640 x 480 through the 120 degree lens, too small for
+  YOLO. `modules.light_zoom: true` adds a second, enlarged look above the
+  horizon every few frames. It is off until it has been tried on the Pi:
+  check the frame rate, and whether far lights are then announced.
 * **The rear radar** has not yet been checked outdoors. The design document asks
   whether it gives at least 1 s warning for a bicycle.
 * **YOLO licence:** YOLOv8/YOLO11 weights are AGPL-3.0. That's fine for research
@@ -308,12 +324,13 @@ soundvision/
   sensors/          ultrasonic, radar, IMU, buttons
   modules/          traffic light, zebra crossing, steps
   sim.py            simulated world, hardware specs and scenarios
+  simscenes.py      harder stairs, look-alikes and traffic light crops for testing
   simsession.py     runs one scenario step by step and measures it
   viz.py            camera view, top-down map and captions for the simulator
   simapp.py         the simulator app window
   hud.py            debug window
 simulator.py        starts the simulator app (run_simulator.bat / .sh)
-tools/              check_hardware.py, calibrate_camera.py, make_demo.py
+tools/              check_hardware.py, calibrate_camera.py, make_demo.py, bench_modules.py
 deploy/             install.sh, soundvision.service
 tests/              unit tests and every simulated scenario
 ```
