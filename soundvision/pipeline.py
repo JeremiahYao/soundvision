@@ -30,7 +30,7 @@ from .sensors.imu import PoseSource
 from .sensors.radar import Radar
 from .sensors.ultrasonic import Ultrasonic
 from .tracker import Track, Tracker
-from .types import Alert, Detection, Scene, SystemStatus
+from .types import TRAFFIC_LIGHT_ID, Alert, Detection, Scene, SystemStatus
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +44,25 @@ class StepResult:
     tracks: List[Track]
     depth: Optional[DepthResult]
     detections: List[Detection] = field(default_factory=list)
+
+
+def _iou(a, b) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def merge_light_detections(dets: Sequence[Detection], zoom: Sequence[Detection]) -> List[Detection]:
+    """Main detections plus traffic lights from the zoomed look that the main
+    pass did not already find."""
+    out = list(dets)
+    lights = [d.box for d in dets if d.class_id == TRAFFIC_LIGHT_ID]
+    for z in zoom:
+        if all(_iou(z.box, b) < 0.3 for b in lights):
+            out.append(z)
+    return out
 
 
 class Pipeline:
@@ -73,6 +92,7 @@ class Pipeline:
         self.last: Optional[StepResult] = None
         self.recent: List[Alert] = []
         self._dets: List[Detection] = []
+        self._zoom_dets: List[Detection] = []
         self._alert_log = None
         if cfg.system.log_alerts:
             try:
@@ -96,7 +116,11 @@ class Pipeline:
                 self._dets = list(detections)
             elif self.detector is not None and (self.frame_no - 1) % max(1, self.cfg.detector.every_n_frames) == 0:
                 self._dets = self.detector.detect(frame)
-        dets = self._dets if frame is not None else []
+            if (detections is None and self.detector is not None and self.cfg.modules.light_zoom
+                    and (self.frame_no - 1) % max(1, self.cfg.modules.light_zoom_every) == 0):
+                self._zoom_dets = self._zoom_for_lights(frame)
+        dets = (merge_light_detections(self._dets, self._zoom_dets)
+                if frame is not None else [])
         tracks = self.tracker.update(dets, now, math.hypot(self.camera.width, self.camera.height))
 
         depth_res = None
@@ -142,6 +166,25 @@ class Pipeline:
         self.recent = (self.recent + alerts)[-10:]
         self.last = StepResult(scene, status, alerts, beep, tracks, depth_res, list(dets))
         return self.last
+
+    def _zoom_for_lights(self, frame: np.ndarray) -> List[Detection]:
+        """Traffic lights found in an enlarged view of the middle of the frame,
+        above the horizon, in full-frame pixels. The detector enlarges the
+        crop to its input size, so small far-away lights become big enough."""
+        H, W = frame.shape[:2]
+        hv = float(np.clip(self.ground.horizon_v(), 0.25 * H, 0.75 * H))
+        x0, x1 = int(0.25 * W), int(0.75 * W)
+        y0, y1 = int(max(0.0, hv - 0.45 * H)), int(min(float(H), hv + 0.05 * H))
+        if x1 - x0 < 16 or y1 - y0 < 16:
+            return []
+        try:
+            found = self.detector.detect(np.ascontiguousarray(frame[y0:y1, x0:x1]))
+        except Exception as exc:
+            log.warning("traffic light zoom failed: %s", exc)
+            return []
+        return [Detection(box=(d.box[0] + x0, d.box[1] + y0, d.box[2] + x0, d.box[3] + y0),
+                          score=d.score, class_id=d.class_id)
+                for d in found if d.class_id == TRAFFIC_LIGHT_ID]
 
     def say(self, alert: Alert, now: float) -> None:
         self.audio.play(alert)

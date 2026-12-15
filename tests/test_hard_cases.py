@@ -127,3 +127,76 @@ def test_light_module_waits_for_red_to_clear_before_green():
     assert words == ["appears red", "appears green"], said
     # green only once the last red reading is 3+ frames back
     assert said[1][0] >= round(14 / 15, 2)
+
+
+# --- second look for far-away traffic lights -------------------------------------
+
+from soundvision.audio.system import RecordingAudio  # noqa: E402
+from soundvision.config import Config  # noqa: E402
+from soundvision.detector import Detector, letterbox  # noqa: E402
+from soundvision.geometry import CameraModel  # noqa: E402
+from soundvision.pipeline import Pipeline  # noqa: E402
+from soundvision.sensors.imu import PoseSource  # noqa: E402
+
+
+class _SmallObjectBlindDetector(Detector):
+    """Stands in for YOLO: finds the bright traffic light only when it is at
+    least 12 px tall after the image is fitted to the 640 x 640 input."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def detect(self, frame_bgr):
+        self.calls += 1
+        _, scale, _ = letterbox(frame_bgr, (640, 640))
+        ys, xs = np.nonzero(frame_bgr[..., 2] > 200)          # the lit red lamp
+        if ys.size == 0:
+            return []
+        x1, x2, y1, y2 = xs.min() - 2, xs.max() + 3, ys.min() - 1, ys.max() + 6
+        if (y2 - y1) * scale < 12:
+            return []
+        return [Detection(box=(float(x1), float(y1), float(x2), float(y2)), score=0.8,
+                          class_id=TRAFFIC_LIGHT_ID)]
+
+
+def _far_light_frame():
+    frame = np.full((480, 640, 3), 90, np.uint8)
+    frame[150:159, 330:335] = (30, 30, 30)                    # 5 x 9 px signal head
+    frame[151:154, 331:334] = (60, 40, 255)                   # lit red lamp at the top
+    return frame
+
+
+def _pipe(zoom: bool):
+    cfg = Config()
+    cfg.modules.light_zoom = zoom
+    cfg.modules.light_zoom_every = 1
+    cfg.system.log_alerts = False
+    det = _SmallObjectBlindDetector()
+    cam = CameraModel(640, 480, 120.0)
+    pipe = Pipeline(cfg, cam, det, RecordingAudio(), PoseSource(cfg.mount), 0.0, read_hw=False)
+    return pipe, det
+
+
+def test_light_zoom_finds_a_light_too_small_for_the_main_pass():
+    frame = _far_light_frame()
+    pipe, det = _pipe(zoom=False)
+    res = pipe.step(frame, 0.0)
+    assert not [d for d in res.detections if d.class_id == TRAFFIC_LIGHT_ID]
+    assert det.calls == 1                                     # off: no extra detector run
+
+    pipe, det = _pipe(zoom=True)
+    res = pipe.step(frame, 0.0)
+    lights = [d for d in res.detections if d.class_id == TRAFFIC_LIGHT_ID]
+    assert det.calls == 2
+    assert len(lights) == 1
+    x1, y1, x2, y2 = lights[0].box                            # back in full-frame pixels
+    assert abs(x1 - 329) <= 1 and abs(y1 - 150) <= 1 and abs(x2 - 336) <= 1 and abs(y2 - 159) <= 1
+
+
+def test_light_zoom_does_not_duplicate_a_light_already_found():
+    from soundvision.pipeline import merge_light_detections
+    a = Detection(box=(100, 50, 110, 70), score=0.9, class_id=TRAFFIC_LIGHT_ID)
+    b = Detection(box=(101, 51, 111, 71), score=0.8, class_id=TRAFFIC_LIGHT_ID)
+    c = Detection(box=(300, 50, 310, 70), score=0.8, class_id=TRAFFIC_LIGHT_ID)
+    merged = merge_light_detections([a], [b, c])
+    assert [d.box for d in merged] == [a.box, c.box]
