@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-time setup on the Raspberry Pi 5 (Raspberry Pi OS 64-bit Lite).
-# Run from the soundvision-v1 folder:   bash deploy/install.sh
+# Run from the soundvision repo folder:   bash deploy/install.sh
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")/.." && pwd)"

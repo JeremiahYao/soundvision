@@ -109,9 +109,10 @@ Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
 
 1. Flash **Raspberry Pi OS (64-bit) Lite**. Use the release that the Raspberry Pi
    AI HAT+ documentation lists as supported.
-2. Copy this folder to the Pi (`git clone` your repo) and run:
+2. Clone this repo onto the Pi and run the installer:
    ```bash
-   cd soundvision-v1
+   git clone https://github.com/JeremiahYao/soundvision
+   cd soundvision
    bash deploy/install.sh
    sudo reboot
    ```
