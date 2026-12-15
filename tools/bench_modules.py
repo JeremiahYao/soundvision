@@ -71,60 +71,81 @@ def bench_steps(quick: bool = False) -> dict:
             "flat_false": len(false) / len(flats)}
 
 
-def bench_lights(quick: bool = False) -> dict:
+def _score_lights(pairs):
+    """pairs of (truth, reading) -> right, unclear, wrong, dangerous (said green, was not)."""
+    right = sum(1 for t, g in pairs if g == t)
+    unclear = sum(1 for t, g in pairs if g is None and t is not None)
+    wrong = sum(1 for t, g in pairs if g is not None and g != t)
+    danger = sum(1 for t, g in pairs if g == "green" and t != "green")
+    return right, unclear, wrong, danger
+
+
+def bench_lights(quick: bool = False, real_dir: str = "") -> dict:
     from soundvision.modules.traffic_light import classify_light
 
-    cases = simscenes.light_cases(150 if quick else 600)
-    right = wrong = unclear = 0
-    dangerous = 0
-    by = defaultdict(lambda: [0, 0, 0])   # right, wrong, unclear
-    wrong_examples = []
-    for case in cases:
-        got = classify_light(case.crop)
-        truth = case.truth
-        if truth is None:                 # no lamp lit / not readable: must not name a colour
-            ok = got is None
-            right += ok
-            wrong += not ok
-            if got == "green":
-                dangerous += 1
-            by[case.group][0 if ok else 1] += 1
-            if not ok:
-                wrong_examples.append((case, got))
-            continue
-        if got == truth:
-            right += 1
-            by[case.group][0] += 1
-        elif got is None:
-            unclear += 1
-            by[case.group][2] += 1
-        else:
-            wrong += 1
-            by[case.group][1] += 1
-            wrong_examples.append((case, got))
-            if got == "green" and truth != "green":
-                dangerous += 1
+    cases = simscenes.light_cases(200 if quick else 800)
+    got = [classify_light(c.crop) for c in cases]
     n = len(cases)
-    print(f"\nTRAFFIC LIGHT COLOUR ({n} single-frame crops)")
+    right, unclear, wrong, danger = _score_lights([(c.truth, g) for c, g in zip(cases, got)])
+    print(f"\nTRAFFIC LIGHT COLOUR, stress cases ({n} single-frame crops; 'off' = no lamp lit)")
     print(f"  right: {right} ({100 * right / n:.0f}%), unclear: {unclear} ({100 * unclear / n:.0f}%), "
-          f"wrong: {wrong} ({100 * wrong / n:.0f}%)")
-    print(f"  said 'green' when it was not green: {dangerous}")
-    for g, (a, b, c) in sorted(by.items()):
-        print(f"    {g:<26} right {a:>3}  wrong {b:>3}  unclear {c:>3}")
-    for case, got in wrong_examples[:10]:
-        print(f"    WRONG: {case.label} -> {got}")
-    return {"light_right": right / n, "light_wrong": wrong / n, "light_green_wrong": dangerous}
+          f"wrong colour: {wrong} ({100 * wrong / n:.0f}%)")
+    print(f"  said 'green' when it was not green: {danger}")
+    for attr in ("background", "size_px", "exposure", "housing", "kind", "truth"):
+        groups = defaultdict(list)
+        for c, g in zip(cases, got):
+            groups[getattr(c, attr)].append((c.truth, g))
+        cells = []
+        for k, v in sorted(groups.items(), key=lambda kv: str(kv[0])):
+            r, u, w, d = _score_lights(v)
+            cells.append(f"{k if k is not None else 'off'}: {100 * r / len(v):.0f}%" + (f" ({w} wrong)" if w else ""))
+        print(f"  by {attr:<10} " + ", ".join(cells))
+    shown = 0
+    for c, g in zip(cases, got):
+        if g is not None and g != c.truth and shown < 10:
+            print(f"    WRONG: {c.label} -> {g}")
+            shown += 1
+    out = {"light_right": right / n, "light_wrong": wrong / n, "light_green_wrong": danger}
+    if real_dir:
+        out.update(bench_real_lights(real_dir))
+    return out
+
+
+def bench_real_lights(root: str) -> dict:
+    """Real crops: the MIT self-driving cars traffic light set (1,484 crops,
+    CC BY-SA 4.0), e.g. from github.com/ShashankKumbhare/traffic-light-classifier
+    (traffic_light_classifier/__data_subpkg__). Folders: */red, */yellow, */green."""
+    import cv2
+
+    from soundvision.modules.traffic_light import classify_light
+
+    pairs = []
+    for name, truth in (("red", "red"), ("yellow", "amber"), ("green", "green")):
+        for f in sorted(Path(root).glob(f"**/{name}/*")):
+            img = cv2.imread(str(f))
+            if img is not None:
+                pairs.append((truth, classify_light(img)))
+    if not pairs:
+        print(f"\nno images found under {root}")
+        return {}
+    right, unclear, wrong, danger = _score_lights(pairs)
+    n = len(pairs)
+    print(f"\nTRAFFIC LIGHT COLOUR, real crops ({n})")
+    print(f"  right: {right} ({100 * right / n:.1f}%), unclear: {unclear} ({100 * unclear / n:.1f}%), "
+          f"wrong colour: {wrong}, said green when not green: {danger}")
+    return {"real_right": right / n, "real_wrong": wrong}
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("which", nargs="?", default="all", choices=["all", "steps", "lights"])
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--real", default="", help="folder of real traffic light crops (see bench_real_lights)")
     a = ap.parse_args()
     if a.which in ("all", "steps"):
         bench_steps(a.quick)
     if a.which in ("all", "lights"):
-        bench_lights(a.quick)
+        bench_lights(a.quick, a.real)
 
 
 if __name__ == "__main__":

@@ -139,16 +139,25 @@ def test_tilt_monitor():
 
 # --- traffic light colour ----------------------------------------------------------
 
-def _light(bgr):
+def _light(bgr, where="top"):
     crop = np.full((40, 16, 3), 25, np.uint8)
-    crop[4:14, 3:13] = bgr
+    rows = slice(4, 14) if where == "top" else slice(26, 36)
+    crop[rows, 3:13] = bgr
     return crop
 
 
 def test_classify_light():
-    assert classify_light(_light((40, 40, 255))) == "red"
-    assert classify_light(_light((170, 255, 60))) == "green"
+    # red lamp at the top of the signal head, green at the bottom
+    assert classify_light(_light((40, 40, 255), "top")) == "red"
+    assert classify_light(_light((170, 255, 60), "bottom")) == "green"
     assert classify_light(np.full((40, 16, 3), 25, np.uint8)) is None
+
+
+def test_classify_light_distrusts_colour_in_the_wrong_place():
+    # A green reading at the top of an upright signal head is not trusted
+    # (it is more likely a reflection or background than the green lamp).
+    assert classify_light(_light((170, 255, 60), "top")) is None
+    assert classify_light(_light((40, 40, 255), "bottom")) is None
 
 
 # --- depth scaling and corridor -----------------------------------------------------

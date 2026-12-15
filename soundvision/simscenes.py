@@ -248,3 +248,156 @@ def flat_cases(n: int = 120, seed: int = 11) -> List[GroundScene]:
             blur=rng.choice([0, 0, 3]),
             seed=5000 + i))
     return out
+
+
+# ---------------------------------------------------------------------------
+# Traffic light crops
+
+# Lamp colours as cameras record them (BGR), from real traffic light crops:
+# red is pinkish, amber orange, and LED / Singapore pedestrian green cyan.
+_LAMP_BGR = {"red": (70, 40, 255), "amber": (0, 165, 255), "green": (205, 235, 50)}
+
+
+@dataclass
+class LightCase:
+    crop: np.ndarray
+    truth: Optional[str]          # "red" / "amber" / "green", or None when no lamp is lit
+    kind: str                     # "vehicle" (3 lamps) or "pedestrian" (red/green man)
+    background: str               # what else the detector box includes
+    size_px: int                  # height of the signal head in the camera image
+    exposure: str                 # "white core", "saturated", "dim"
+    housing: str                  # "dark" or "washed out"
+
+    @property
+    def label(self) -> str:
+        return (f"{self.kind} {self.truth or 'off'} {self.size_px}px, {self.background} behind, "
+                f"{self.exposure}, {self.housing} housing")
+
+    @property
+    def group(self) -> str:
+        return self.background
+
+
+def _person_mask(h: int, w: int, walking: bool) -> np.ndarray:
+    """Rough standing (red) or walking (green) man figure."""
+    import cv2
+
+    m = np.zeros((h, w), np.uint8)
+    cx = w // 2
+    cv2.circle(m, (cx, int(0.14 * h)), max(1, int(0.10 * h)), 255, -1)
+    cv2.line(m, (cx, int(0.25 * h)), (cx, int(0.60 * h)), 255, max(1, w // 5))
+    if walking:
+        cv2.line(m, (cx, int(0.60 * h)), (int(cx - 0.3 * w), int(0.95 * h)), 255, max(1, w // 7))
+        cv2.line(m, (cx, int(0.60 * h)), (int(cx + 0.3 * w), int(0.95 * h)), 255, max(1, w // 7))
+        cv2.line(m, (cx, int(0.32 * h)), (int(cx + 0.35 * w), int(0.50 * h)), 255, max(1, w // 8))
+    else:
+        cv2.line(m, (cx, int(0.60 * h)), (cx, int(0.95 * h)), 255, max(1, w // 5))
+        cv2.line(m, (cx, int(0.32 * h)), (int(cx - 0.25 * w), int(0.55 * h)), 255, max(1, w // 8))
+        cv2.line(m, (cx, int(0.32 * h)), (int(cx + 0.25 * w), int(0.55 * h)), 255, max(1, w // 8))
+    return m
+
+
+def _background(h: int, w: int, kind: str, rng: np.random.Generator) -> np.ndarray:
+    import cv2
+
+    img = np.zeros((h, w, 3), np.float32)
+    if kind == "blue sky":
+        top, bot = np.array([235, 180, 120]), np.array([250, 215, 175])
+        t = np.linspace(0, 1, h)[:, None, None]
+        img[:] = top * (1 - t) + bot * t
+    elif kind == "white sky":
+        img[:] = rng.uniform(215, 250)
+    elif kind == "trees":
+        img[:] = (40, 110, 60)
+        for _ in range(int(h * w / 40) + 3):
+            c = (rng.uniform(20, 90), rng.uniform(90, 200), rng.uniform(40, 120))
+            cv2.circle(img, (int(rng.uniform(0, w)), int(rng.uniform(0, h))),
+                       int(rng.uniform(2, max(3, w / 6))), c, -1)
+    elif kind == "building":
+        img[:] = (rng.uniform(150, 200), rng.uniform(170, 215), rng.uniform(190, 230))   # beige
+        step = max(6, w // 4)
+        for y in range(2, h, step):
+            for x in range(2, w, step):
+                cv2.rectangle(img, (x, y), (x + step // 2, y + step // 2), (90, 80, 70), -1)
+    elif kind == "red signage":
+        img[:] = (60, 60, 70)
+        cv2.rectangle(img, (0, int(0.55 * h)), (int(0.35 * w), h), (40, 40, 220), -1)
+    else:                                       # "none": tight box
+        img[:] = (60, 60, 60)
+    return img
+
+
+def render_light(truth: Optional[str], kind: str, background: str, size_px: int, exposure: str,
+                 housing: str, margin: float, rng: np.random.Generator) -> np.ndarray:
+    """A detector crop around one signal head, as the camera would record it.
+
+    Drawn large, then shrunk to `size_px` (the head's height in the image),
+    so far-away lights lose detail like they do on a real sensor."""
+    import cv2
+
+    S = 8                                        # draw at 8x, then shrink
+    hh = 120 if kind == "vehicle" else 90        # head height at the drawing scale (px)
+    hw = 44 if kind == "vehicle" else 46
+    mx, my = int(margin * hw), int(margin * hh)
+    Hc, Wc = hh + 2 * my, hw + 2 * mx
+    img = _background(Hc, Wc, background, rng)
+    hcol = rng.uniform(25, 55) if housing == "dark" else rng.uniform(150, 195)
+    cv2.rectangle(img, (mx, my), (mx + hw, my + hh), (hcol, hcol, hcol + 5), -1)
+    lamps = ["red", "amber", "green"] if kind == "vehicle" else ["red", "green"]
+    slot = hh / len(lamps)
+    for i, name in enumerate(lamps):
+        cy = int(my + slot * (i + 0.5))
+        cx = mx + hw // 2
+        rad = int(0.38 * min(slot, hw))
+        lit = truth == name
+        if not lit:
+            dim = hcol * 0.7 + 10
+            cv2.circle(img, (cx, cy), rad, (dim, dim, dim), -1)
+            continue
+        base = np.array(_LAMP_BGR[name], np.float32)
+        if exposure == "dim":                      # daylight-dimmed LED: darker, fully coloured
+            halo, core = base * 0.55, base * 0.6
+        elif exposure == "saturated":
+            halo, core = base, base
+        else:                                      # "white core": over-exposed centre
+            halo, core = base, base * 0.25 + 255 * 0.75
+        if kind == "pedestrian":
+            fig = _person_mask(int(1.6 * rad), int(1.1 * rad), walking=(name == "green"))
+            y0, x0 = cy - fig.shape[0] // 2, cx - fig.shape[1] // 2
+            layer = np.zeros(img.shape[:2], np.float32)
+            layer[y0:y0 + fig.shape[0], x0:x0 + fig.shape[1]] = fig / 255.0
+        else:
+            layer = np.zeros(img.shape[:2], np.float32)
+            cv2.circle(layer, (cx, cy), rad, 1.0, -1)
+        glow = cv2.GaussianBlur(layer, (0, 0), 3.0)
+        inner = cv2.erode(layer, np.ones((5, 5), np.uint8), iterations=2)
+        a = np.clip(glow * 1.2, 0, 1)[..., None]
+        img = img * (1 - a) + halo * a
+        b = inner[..., None]
+        img = img * (1 - b) + core * b
+    # shrink to the size the camera sees, then sensor noise and a little blur
+    scale = size_px / float(hh)
+    out_w, out_h = max(3, int(round(Wc * scale))), max(4, int(round(Hc * scale)))
+    small = cv2.resize(img, (out_w, out_h), interpolation=cv2.INTER_AREA)
+    small += rng.normal(0, 4.0, small.shape).astype(np.float32)
+    if min(out_w, out_h) >= 8 and rng.random() < 0.5:
+        small = cv2.GaussianBlur(small, (3, 3), 0.7)
+    return np.clip(small, 0, 255).astype(np.uint8)
+
+
+def light_cases(n: int = 600, seed: int = 21) -> List[LightCase]:
+    rng_py = random.Random(seed)
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(n):
+        kind = rng_py.choice(["vehicle", "pedestrian", "pedestrian"])
+        choices = ["red", "green", None] + (["amber"] if kind == "vehicle" else [])
+        truth = rng_py.choice(choices)
+        bg = rng_py.choice(["none", "blue sky", "white sky", "trees", "building", "red signage"])
+        size = rng_py.choice([8, 10, 12, 16, 24, 40, 64])
+        exposure = rng_py.choice(["white core", "white core", "saturated", "dim"])
+        housing = rng_py.choice(["dark", "dark", "washed out"])
+        margin = 0.0 if bg == "none" else rng_py.uniform(0.1, 0.5)
+        crop = render_light(truth, kind, bg, size, exposure, housing, margin, rng)
+        out.append(LightCase(crop, truth, kind, bg, size, exposure, housing))
+    return out
