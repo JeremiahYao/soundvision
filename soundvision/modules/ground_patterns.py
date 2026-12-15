@@ -99,12 +99,13 @@ def zebra_score(bev: np.ndarray, lateral_half: float = 1.5) -> Tuple[bool, float
 _EDGE_ANGLES = np.radians(np.arange(-35.0, 35.1, 5.0))
 
 
-def step_edges(bev: np.ndarray, corridor_half: float) -> List[float]:
+def step_edges(bev: np.ndarray, corridor_half: float, camera_height: float = 1.3) -> List[float]:
     """Distances of straight edges running across the walking corridor."""
-    return step_edges_signed(bev, corridor_half)[0]
+    return step_edges_signed(bev, corridor_half, camera_height)[0]
 
 
-def step_edges_signed(bev: np.ndarray, corridor_half: float) -> Tuple[List[float], List[int]]:
+def step_edges_signed(bev: np.ndarray, corridor_half: float,
+                      camera_height: float = 1.3) -> Tuple[List[float], List[int]]:
     """Distances of straight edges running across the walking corridor, and
     for each edge +1 if the ground gets brighter beyond it, -1 if darker.
 
@@ -156,7 +157,6 @@ def step_edges_signed(bev: np.ndarray, corridor_half: float) -> Tuple[List[float
         strength = np.abs(mean)
         noise_floor = 4.0 * sigma / np.sqrt(np.maximum(cnt, 1.0))
         cand = (strength > np.maximum(noise_floor, 6.0)) & (cover > 0.45)
-        # local maxima, at least 3 bins (7.5 cm) apart
         # Keep the strongest edges, merging any that are closer than an edge
         # can be told apart at that distance. Both sides of a thin painted line
         # or paving joint become one edge, and a blurred far edge stays one edge.
@@ -164,7 +164,7 @@ def step_edges_signed(bev: np.ndarray, corridor_half: float) -> Tuple[List[float
         ci = np.nonzero(cand)[0]
         for i in ci[np.argsort(-strength[ci])]:
             dist_i = p0 + (i + 0.5) * M_PER_PX
-            sep = max(0.10, 1.5 * float(_tol(dist_i, 1.3))) / M_PER_PX
+            sep = max(0.10, 1.5 * float(_tol(dist_i, camera_height))) / M_PER_PX
             if all(abs(int(i) - j) >= sep for j in peaks):
                 peaks.append(int(i))
         total = float(sum(strength[i] for i in peaks))
@@ -409,7 +409,7 @@ class GroundPatternModule:
             elif not any(self.zebra.hist):
                 self.zebra_on = False
         if self.cfg.steps:
-            edges, signs = step_edges_signed(bev, self.corridor.half_width_m + 0.2)
+            edges, signs = step_edges_signed(bev, self.corridor.half_width_m + 0.2, ground.h)
             ok, dist = looks_like_steps(edges, ground.h, signs)
             stable = self.steps.add(ok and not self.zebra_on)
             if stable and not self.steps_on:

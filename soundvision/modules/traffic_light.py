@@ -4,6 +4,7 @@ Safety rules from the design document:
   * colour must agree across several frames before it is spoken
   * say "appears red/green", and "unclear" when the colour cannot be read
   * never say it is safe to cross
+  * never say green while red was seen in the last 3 frames
 """
 from __future__ import annotations
 
