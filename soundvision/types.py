@@ -95,6 +95,9 @@ class Obstacle:
     distance_is_max: bool = False
     # True for an ultrasonic obstacle kept after it left the beam (not measured now).
     held: bool = False
+    # Gap between the walking line and the obstacle's nearest edge (m), or None
+    # when unknown (an ultrasonic echo): unknown counts as in the path.
+    clearance_m: Optional[float] = None
 
     @property
     def side(self) -> str:

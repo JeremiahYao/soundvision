@@ -89,6 +89,10 @@ class DepthResult:
     left_blocked: bool = False
     right_blocked: bool = False
     corridor_clear_to_m: float = 0.0        # nearest corridor point (or max range)
+    # How far the narrower body-width corridor (corridor.stop_half_width_m) is
+    # clear, and the 3D points the scan used (forward, lateral, height).
+    body_clear_to_m: float = 0.0
+    points: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
 
 
 def robust_line_fit(x: np.ndarray, y: np.ndarray) -> Tuple[float, float, float]:
@@ -170,14 +174,9 @@ class DepthScaler:
         return np.maximum(self.a * rel + self.b, 0.05)
 
 
-def scan_corridor(metric: np.ndarray, ground: GroundModel, frame_size: Tuple[int, int],
-                  cfg: DepthConfig, corridor: CorridorConfig, mount: MountConfig
-                  ) -> Tuple[Optional[Obstacle], bool, bool, float]:
-    """Look for anything inside the walking corridor, whatever it is.
-
-    Returns (nearest corridor obstacle or None, left blocked, right blocked,
-    distance the corridor is clear to).
-    """
+def depth_points(metric: np.ndarray, ground: GroundModel, frame_size: Tuple[int, int],
+                 cfg: DepthConfig) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(forward, lateral, height) of a grid of depth-map points."""
     H, W = frame_size
     mh, mw = metric.shape
     mcols = np.unique(np.linspace(0, mw - 1, min(cfg.grid_cols, mw)).astype(int))
@@ -185,8 +184,29 @@ def scan_corridor(metric: np.ndarray, ground: GroundModel, frame_size: Tuple[int
     mu, mv = np.meshgrid(mcols, mrows)
     mu, mv = mu.ravel(), mv.ravel()
     uu, vv = (mu + 0.5) * W / mw, (mv + 0.5) * H / mh
-    z = metric[mv, mu]
-    fwd, lat, hgt = ground.point_from_depth(uu, vv, z)
+    return ground.point_from_depth(uu, vv, metric[mv, mu])
+
+
+def body_clear_to(points, cfg: DepthConfig, corridor: CorridorConfig, mount: MountConfig) -> float:
+    """How far the body-width corridor (stop_half_width_m) is clear."""
+    fwd, lat, hgt = points
+    top = mount.user_height_m + corridor.head_margin_m
+    core = ((hgt > corridor.min_height_m) & (hgt < top) & (fwd > 0.3) & (fwd < corridor.max_range_m)
+            & (np.abs(lat) < corridor.stop_half_width_m))
+    if int(core.sum()) < cfg.min_points:
+        return corridor.max_range_m
+    return float(np.sort(fwd[core])[cfg.min_points - 1])
+
+
+def scan_corridor(metric: np.ndarray, ground: GroundModel, frame_size: Tuple[int, int],
+                  cfg: DepthConfig, corridor: CorridorConfig, mount: MountConfig, points=None
+                  ) -> Tuple[Optional[Obstacle], bool, bool, float]:
+    """Look for anything inside the walking corridor, whatever it is.
+
+    Returns (nearest corridor obstacle or None, left blocked, right blocked,
+    distance the corridor is clear to).
+    """
+    fwd, lat, hgt = points if points is not None else depth_points(metric, ground, frame_size, cfg)
     top = mount.user_height_m + corridor.head_margin_m
     in_height = (hgt > corridor.min_height_m) & (hgt < top)
     in_range = (fwd > 0.3) & (fwd < corridor.max_range_m)
@@ -216,7 +236,7 @@ def scan_corridor(metric: np.ndarray, ground: GroundModel, frame_size: Tuple[int
         band = "body"
     obs = Obstacle(source="depth", label="obstacle", forward_m=dist,
                    lateral_m=float(np.median(l_core[near])), in_corridor=True,
-                   height_band=band)
+                   height_band=band, clearance_m=float(np.percentile(np.abs(l_core[near]), 10)))
     return obs, left_blocked, right_blocked, dist
 
 
@@ -250,11 +270,14 @@ class DepthPipeline:
             self.last = DepthResult(valid=False, r2=self.scaler.r2)
             return self.last
         metric = self.scaler.to_metric(rel)
+        pts = depth_points(metric, ground, (H, W), self.cfg)
         obs, lb, rb, clear_to = scan_corridor(metric, ground, (H, W), self.cfg,
-                                              self.corridor, self.mount)
+                                              self.corridor, self.mount, points=pts)
         self.last = DepthResult(valid=True, metric=metric, scale=self.scaler.a,
                                 offset=self.scaler.b, r2=self.scaler.r2, corridor=obs,
-                                left_blocked=lb, right_blocked=rb, corridor_clear_to_m=clear_to)
+                                left_blocked=lb, right_blocked=rb, corridor_clear_to_m=clear_to,
+                                body_clear_to_m=body_clear_to(pts, self.cfg, self.corridor, self.mount),
+                                points=pts)
         return self.last
 
     def box_distance(self, result: DepthResult, det: Detection, frame_size: Tuple[int, int],

@@ -9,7 +9,10 @@ For each obstacle we work out:
 from __future__ import annotations
 
 import logging
+import math
 from typing import List, Optional, Sequence, Tuple
+
+import numpy as np
 
 from .config import Config
 from .depth import DepthPipeline, DepthResult
@@ -29,6 +32,9 @@ class SceneBuilder:
         self.ground = ground
         self.H, self.W = frame_size
         self._us_history: List[Tuple[float, float]] = []
+        # Readings of the same echo over the last few seconds, to work out the
+        # walking speed toward it (see _echo_speed).
+        self._us_long: List[Tuple[float, float]] = []
         # Last ultrasonic obstacle (time, metres, closing speed), kept for a short
         # time after it leaves the beam: see ultrasonic_obstacles().
         self._us_last: Optional[Tuple[float, float, float]] = None
@@ -109,7 +115,8 @@ class SceneBuilder:
                 source="camera", label=SPOKEN_LABELS[tr.class_id], forward_m=fwd,
                 lateral_m=lat, in_corridor=bool(in_now or will_cross),
                 height_band=self._height_band(tr, fwd), closing_mps=closing, ttc_s=ttc,
-                track_id=tr.id, class_id=tr.class_id, distance_is_max=is_max))
+                track_id=tr.id, class_id=tr.class_id, distance_is_max=is_max,
+                clearance_m=0.0 if will_cross else max(0.0, abs(lat) - half_w)))
         return out
 
     # -- ultrasonic ----------------------------------------------------------
@@ -120,14 +127,38 @@ class SceneBuilder:
             return None
         self._us_history.append((now, metres))
         self._us_history = [p for p in self._us_history if now - p[0] <= 0.8]
+        if self._us_long and abs(metres - self._us_long[-1][1]) > 0.5:
+            self._us_long = []                     # a different echo
+        self._us_long.append((now, metres))
+        self._us_long = [p for p in self._us_long if now - p[0] <= 3.0]
         slope = fit_slope(self._us_history)
         closing = -slope if slope is not None else 0.0
         ttc = metres / closing if closing > 0.1 else float("inf")
         return Obstacle(source="ultrasonic", label="obstacle", forward_m=metres, lateral_m=0.0,
                         in_corridor=True, height_band="body", closing_mps=closing, ttc_s=ttc)
 
+    def _echo_speed(self) -> Optional[float]:
+        """Walking speed toward the echo. The sensor measures the straight-line
+        distance r to the object, which shrinks more slowly than the distance
+        walked when the object is off to one side or above (r^2 = d^2 + c^2,
+        c = how far off the walking line). Fitting r^2 against time with a
+        parabola gives the walking speed whatever c is."""
+        pts = self._us_long
+        if len(pts) < 8 or pts[-1][0] - pts[0][0] < 1.0:
+            return None
+        t0 = pts[-1][0]
+        ts = np.array([p[0] - t0 for p in pts])
+        r2 = np.array([p[1] for p in pts]) ** 2
+        a = float(np.polyfit(ts, r2, 2)[0])
+        if a <= 0:
+            return None
+        v = math.sqrt(a)
+        uc = self.cfg.ultrasonic
+        return v if uc.hold_min_mps <= v <= uc.hold_max_mps else None
+
     def ultrasonic_obstacles(self, metres: Optional[float], now: float,
-                             clear_to_m: Optional[float] = None) -> List[Obstacle]:
+                             clear_to_m: Optional[float] = None,
+                             pose: Optional[Pose] = None) -> List[Obstacle]:
         """The ultrasonic obstacle, plus one that has just left the beam.
 
         The beam is a cone: walking toward something at forehead height (an
@@ -142,12 +173,17 @@ class SceneBuilder:
         up to about 1 m beside the path leaves the beam sideways at the same
         distance and is also held. With the depth model on (`clear_to_m`, how
         far the depth map sees the corridor clear), a held obstacle is dropped
-        when the depth map sees nothing there."""
+        when the depth map sees nothing there.
+
+        A held obstacle starts where something leaving through the top of the
+        beam would be (forward = range x cos of the beam's top-edge angle) and
+        moves closer at the walking speed from _echo_speed()."""
         uc = self.cfg.ultrasonic
         out: List[Obstacle] = []
         us = self.ultrasonic_obstacle(metres, now)
         coast = self._coasted(now)
-        if coast is not None and clear_to_m is not None and clear_to_m > coast.forward_m + 0.5:
+        if (coast is not None and clear_to_m is not None and clear_to_m > coast.forward_m + 0.5
+                and self._head_in_view(coast.forward_m)):
             coast, self._us_last = None, None
         if us is not None:
             out.append(us)
@@ -155,14 +191,34 @@ class SceneBuilder:
                 out.append(coast)          # something further away came into the beam
             else:
                 speed = us.closing_mps if uc.hold_min_mps <= us.closing_mps <= uc.hold_max_mps else 0.0
+                top_edge = 0.0
+                if pose is not None:
+                    top_edge = max(0.0, math.radians(uc.half_beam_deg)
+                                   - (pose.pitch_rad + math.radians(uc.mount_pitch_deg)))
+                if speed > 0.0:
+                    # The range to something near the top edge of the beam shrinks
+                    # cos(angle) times slower than the user walks toward it.
+                    walk = self._echo_speed()
+                    speed = max(speed / math.cos(top_edge), walk or 0.0, uc.hold_min_walk_mps)
                 if speed <= 0.0 and coast is not None:
                     speed = coast.closing_mps      # keep the speed through a noisy reading
-                self._us_last = (now, us.forward_m, speed) if speed > 0.0 else None
+                fwd = us.forward_m * math.cos(top_edge)
+                self._us_last = (now, fwd, speed) if speed > 0.0 else None
         elif coast is not None:
             out.append(coast)
         else:
             self._us_last = None
         return out
+
+    def _head_in_view(self, forward_m: float) -> bool:
+        """Can the camera (and so the depth map) see the whole height a held
+        obstacle could be at? Close up, an awning above the head is out of the
+        top of the picture, where the depth map can't vouch for anything.
+        Checked up to 10 cm above the head (a held obstacle any higher would
+        not be hit)."""
+        top = self.cfg.mount.user_height_m + 0.10
+        _, v, ok = self.ground.project([forward_m], [0.0], [top])
+        return bool(ok[0]) and float(v[0]) >= 0.0
 
     def _coasted(self, now: float) -> Optional[Obstacle]:
         """The last closing ultrasonic obstacle, moved to where it should be now."""
@@ -188,6 +244,8 @@ class SceneBuilder:
             hist.clear()
         hist.append((now, obs.forward_m))
         self._depth_history = hist = [p for p in hist if now - p[0] <= 0.8]
+        if len(hist) < 5 or hist[-1][0] - hist[0][0] < 0.4:
+            return          # too little history: two noisy frames once gave a "stop" at 2.8 m
         slope = fit_slope(hist)
         closing = -slope if slope is not None else 0.0
         if closing > 0.1:
@@ -202,8 +260,8 @@ class SceneBuilder:
         obstacles = self.camera_obstacles(tracks, now, depth, depth_pipe)
         depth_ok = depth is not None and depth.valid
 
-        clear_to = depth.corridor_clear_to_m if depth_ok else None
-        for us in self.ultrasonic_obstacles(ultrasonic_m, now, clear_to):
+        clear_to = depth.body_clear_to_m if depth_ok else None
+        for us in self.ultrasonic_obstacles(ultrasonic_m, now, clear_to, pose):
             match = self._closest_corridor(obstacles, us.forward_m, max_lateral=0.6)
             if match is None and not us.held:
                 # A camera object straight ahead whose distance is unreliable (feet out

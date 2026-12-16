@@ -110,8 +110,14 @@ class DepthConfig:
 
 @dataclass
 class CorridorConfig:
-    # Half the width of the walking corridor (shoulders plus margin).
+    # Half the width of the walking corridor (shoulders plus margin). Anything
+    # in it is warned about.
     half_width_m: float = 0.45
+    # "Stop" only for something that would hit the body: its nearest edge less
+    # than this from the walking line (half the shoulder width, about 0.23 m,
+    # plus 5 cm). A post or door frame further out gets a warning, not "stop".
+    # An ultrasonic echo whose direction is unknown counts as straight ahead.
+    stop_half_width_m: float = 0.28
     # Ignore anything lower than this: the cane covers the ground.
     min_height_m: float = 0.25
     # Corridor extends this far above the user's head.
@@ -152,6 +158,11 @@ class UltrasonicConfig:
     hold_s: float = 1.5
     hold_min_mps: float = 0.3
     hold_max_mps: float = 2.5
+    # The held obstacle moves closer at the walking speed worked out from the
+    # readings (perception._echo_speed), but never slower than this: with only
+    # a few readings the speed is unknown, and a held obstacle that moves too
+    # slowly gets its "stop" too late.
+    hold_min_walk_mps: float = 0.8
 
 
 @dataclass
