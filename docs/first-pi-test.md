@@ -15,8 +15,10 @@ source ~/soundvision-venv/bin/activate
 sudo systemctl stop soundvision        # the checks need the camera and sensors to themselves
 ```
 
-You need: a helper (for the walking tests and as a spotter), a tape measure
-and masking tape, a door frame, a glass door, an open outdoor space at least
+You need: a helper (for the walking tests and as a spotter), a sighted person
+to wear the device for step 12, a tape measure and masking tape, a door frame,
+a glass door, a covered linkway with posts, a soft board (cardboard or foam,
+about 0.5 x 0.5 m), an open outdoor space at least
 10 m long, a traffic light you can stand 20-40 m from, and the power bank
 fully charged.
 
@@ -114,8 +116,10 @@ walk (with a spotter):
 python -m soundvision --record
 ```
 
-* Walk at normal speed **through a door frame** (no door). Good: no "obstacle"
-  and no "stop".
+* Walk at normal speed **through a door frame** (no door). Good: no "stop".
+  "Obstacle ahead" may be said for a narrow door (under about 1 m): the frame
+  sides are inside the 60 deg ultrasonic beam. Step 12 records this walk with
+  a sighted wearer.
 * Walk slowly **toward a closed glass door**. Good: "obstacle ahead" at 1 m or
   more before it, then "stop" before you reach it.
 
@@ -205,6 +209,30 @@ If it shows under-voltage: README, *Power*.
 |---|---|---|---|---|---|---|---|
 | | | | | | | | |
 
+### 9b. The same in `hailo` depth mode (can `hailo` be the default?)
+
+`hailo` mode runs a depth model on the AI HAT+ as well as the detector. In the
+simulator it handles posts beside the path and awnings at least as well as
+`geometry` mode, and it can also tell the path is clear. It is not the default
+only because nobody knows yet whether a 1 GB Pi has the memory and speed for
+it. Make a copy of the settings with the depth mode changed, and run the same
+15 minutes:
+
+```bash
+sed 's/^  mode: geometry/  mode: hailo/' config.yaml > config-hailo.yaml
+grep "mode: hailo" config-hailo.yaml          # must print one line
+python tools/check_hardware.py soak 15 --config config-hailo.yaml
+```
+
+Good, and `hailo` can become the default (`depth.mode: hailo` in
+`config.yaml`): it prints PASS, lowest free memory stays above 120 MB, and the
+lowest frame rate is at or above 6 fps. If it only just passes, keep
+`geometry` and note the numbers here.
+
+| Date | Lowest free MB | SoundVision MB (start-end) | zram MB | Max temp C | Lowest fps | PASS? | Make hailo default? |
+|---|---|---|---|---|---|---|---|
+| | | | | | | | |
+
 ## 10. Traffic light zoom, on vs off
 
 Stand 20-40 m from a pedestrian traffic light, camera pointing at it:
@@ -255,3 +283,50 @@ Then **delete the recording** from the Pi and the laptop.
 | Date | Minutes | Size MB | Replay same? | Missed / false warnings (time, what) | Tests made |
 |---|---|---|---|---|---|
 | | | | | | |
+
+## 12. Sighted wearer: posts, doorway, forehead-height board
+
+A sighted person wears the device, **eyes open**, so nobody walks into
+anything. These walks check the "stop" decision for things that leave the
+ultrasonic beam: an awning must still get "stop" after its echo is lost, and
+a post beside the path must not (README, *Known limits*). The camera check
+behind it (`ultrasonic.exit_check`) has only been tuned on simulator pictures,
+so this is the test that matters. Record every walk:
+
+```bash
+python -m soundvision --record
+```
+
+Do each walk 3 times at normal walking speed, then the same in `hailo` mode
+(`python -m soundvision --record --depth hailo`):
+
+1. **Covered linkway, close to the posts.** Walk along a covered linkway with
+   your shoulder about 0.3 m from a row of posts (measure it once with the
+   tape). Good: no "stop". "Obstacle ahead" near a post is allowed.
+2. **Linkway middle.** Walk along the middle of the same linkway. Good:
+   nothing about the posts (no "obstacle ahead").
+3. **Doorway.** Walk through the middle of an open doorway (about 0.9 m
+   wide). Good: no "stop".
+4. **Soft board at forehead height.** The helper holds a soft board
+   (cardboard or foam) flat, facing the wearer, with its bottom edge at the
+   wearer's eyebrows, in the middle of the path, and stands still. The wearer
+   walks toward it and stops when it is about to touch. Good: "stop" before
+   the board touches the forehead, ideally at 0.5 m or more. Try it twice
+   more with the board in front of a wall or a post, so its bottom edge is
+   hard to see against what is behind it.
+
+Copy the recordings to a laptop and replay them (step 11) to see what was
+said when. Any "stop" next to a post, or a missed "stop" at the board, is the
+most important thing to report: turn it into a test with
+`tools/replay_to_test.py`.
+
+| Date | Walk | Depth mode | Runs | "stop"? (each run) | Other warnings | Board: "stop" at m | OK? |
+|---|---|---|---|---|---|---|---|
+| | Linkway, 0.3 m from posts | geometry | 3 | | | - | |
+| | Linkway middle | geometry | 3 | | | - | |
+| | Doorway | geometry | 3 | | | - | |
+| | Board at forehead | geometry | 3 | | | | |
+| | Linkway, 0.3 m from posts | hailo | 3 | | | - | |
+| | Linkway middle | hailo | 3 | | | - | |
+| | Doorway | hailo | 3 | | | - | |
+| | Board at forehead | hailo | 3 | | | | |
