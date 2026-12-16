@@ -109,6 +109,25 @@ cable that comes with the part). The GY-521's header pins usually need soldering
 Check the wire colours against each part's own datasheet before powering up.
 Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
 
+### Power (the power bank)
+
+From the Raspberry Pi documentation ("Power supplies", "get_throttled"):
+
+* The Pi 5 is made for a **5 V, 5 A** supply (the official 27 W one). Most
+  USB-C power banks offer 3 A at 5 V. The Pi then runs, but **limits all USB
+  ports together to 600 mA**. That is fine here: only the USB sound card is on
+  USB (about 100 mA); the sensors use the 40-pin header. Don't set
+  `usb_max_current_enable=1` in `config.txt` to lift the limit unless the
+  supply really gives 5 A.
+* `python tools/check_hardware.py system` shows what the Pi agreed with the
+  supply and the USB limit (or run `vcgencmd get_config usb_max_current_enable`).
+* Below about 4.63 V the Pi reports **under-voltage** and may slow down.
+  The 15-minute soak test (`check_hardware.py soak 15`, on the power bank)
+  fails if that happens even once. If it does: use the short cable that came
+  with the power bank or a 5 A (e-marked) USB-C cable, try the power bank's
+  other USB-C port, charge it fully, and check it offers 5 V 3 A
+  (15 W) or more. Then run the soak test again.
+
 ## Setting up the Pi
 
 1. Flash **Raspberry Pi OS (64-bit) Lite**. Use the release that the Raspberry Pi
@@ -128,8 +147,12 @@ Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
    ```bash
    ~/soundvision-venv/bin/python tools/check_hardware.py all
    ```
-   The individual checks are `camera`, `hailo`, `imu`, `ultrasonic`, `radar`,
-   `buttons` and `audio`.
+   The individual checks are `system`, `camera`, `hailo`, `imu`, `ultrasonic`,
+   `radar`, `buttons` and `audio`, plus `distance` (floor lines at 1-5 m),
+   `soak 15` (15 minutes on the power bank), `lights 30` (traffic light zoom
+   on vs off) and `radar 60 --log FILE` (then `tools/radar_report.py FILE`).
+   **[docs/first-pi-test.md](docs/first-pi-test.md)** lists them in order for
+   the first day, with what a good result looks like and a table to fill in.
 4. **Fit it** (once per person):
    * Measure the lens height while standing and set `mount.camera_height_m`.
    * Run `tools/check_hardware.py imu`:
@@ -189,8 +212,37 @@ journalctl -u soundvision -f               # live log
 ~/soundvision-venv/bin/python -m soundvision --show   # by hand, with a debug window (needs a screen)
 ```
 
-Every alert is written as text to `logs/alerts.log`. No images or video are ever
-saved (the camera test tools save one picture, which you should delete).
+Every alert is written as text to `logs/alerts.log`. No images or video are
+saved unless you ask for a recording (below); the camera test tools save one
+picture, which you should delete.
+
+### Recording a walk
+
+```bash
+python -m soundvision --record                       # on the Pi; off unless asked for
+python -m soundvision --replay recordings/2026-12-16_101500   # on a laptop
+```
+
+`--record` saves a small video (180 x 320, 5 frames a second) and every
+ultrasonic, radar and tilt reading, the detector's boxes and every alert
+spoken, to `recordings/<date_time>/` (see `soundvision/recording.py`). It says
+"recording on" at the start. One recording stops, saying "recording
+stopped", at `record.max_mb` (300 MB, roughly 1.5 hours or more) or when the
+SD card has less than `record.min_free_disk_mb` (1 GB) left, so it can't fill
+the card.
+
+`--replay FOLDER` runs the current code on the recorded boxes and readings
+and prints what was said on the walk next to what is said now. A walk that
+went wrong becomes a test with
+`python tools/replay_to_test.py FOLDER NAME --from S --to S --say "stop"`:
+it goes into `tests/replays/NAME/` without the video, and
+`tests/test_replays.py` replays it from then on. (The replay uses camera
+geometry for distances; the depth model is not replayed. Image checks such as
+traffic light colour, steps and "view blocked" see the small video, or
+nothing if the video was left out.)
+
+**Recordings show people in public.** Look at them, then delete them from the
+Pi and from your laptop. Don't share them or put them in the repository.
 
 ### Without the Pi
 
@@ -200,8 +252,11 @@ python -m soundvision --sim list           # simulated scenarios, no hardware at
 python -m soundvision --sim all
 python -m soundvision --sim bicycle_fast --show
 python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
-python -m soundvision --video walk.mp4     # a recorded walk
-python -m pytest                           # 83 tests (1 needs a screen)
+python -m soundvision --video walk.mp4     # a video file
+python -m soundvision --replay recordings/2026-12-16_101500   # a walk recorded with --record
+python tools/check_hardware.py soak 1 --video walk.mp4        # the Pi checks, with fake sensors
+python tools/check_hardware.py radar 30 --laptop --log radar.csv
+python -m pytest                           # 130 tests (1 needs Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
@@ -283,6 +338,9 @@ tune after user testing:
 * `detector.score_threshold` (0.35): lower means fewer misses but more false alarms.
 * `monitors.average_power_w` (8.0): measure it so the battery estimate is right.
 * `modules.light_zoom` (false): second look for far-away traffic lights.
+* `radar.min_track_points` (3) and `radar.max_jitter_m` (0.25): a rear target
+  must be seen 3 times and move smoothly before it can be warned about.
+* `record.max_mb` (300) and `record.min_free_disk_mb` (1000): limits for `--record`.
 
 ## Known limits
 
@@ -294,8 +352,16 @@ tune after user testing:
   unused (saved phrases such as "stop" still play; a new phrase reloads it,
   about a second's delay), and `install.sh` turns on compressed memory (zram).
   `check_hardware.py system` reports free memory, the log records it after
-  start-up, and the device says "memory low" below 60 MB. Use Raspberry Pi OS
-  Lite (no desktop).
+  start-up, and `check_hardware.py soak 15` logs it every 5 s. When memory
+  runs short, extras go first and obstacle warnings last
+  (`monitors.mem_warn_mb`, 60 MB): below 120 MB free the traffic light zoom
+  stops and the Piper voice stays unloaded (saved phrases still play; new
+  ones use the small espeak voice); below 60 MB the device says "memory
+  low, obstacle warnings only" and stops traffic lights, steps, zebra
+  crossings and the depth model; below 30 MB only the essential phrases stay
+  in memory (the rest are read back from the SD card when needed). If SoundVision is killed
+  anyway, systemd restarts it and it says "soundvision restarted". Use
+  Raspberry Pi OS Lite (no desktop).
 * **Battery level is an estimate.** The power bank can't report its charge to the
   Pi, so the estimate assumes a full charge at start-up and uses
   `monitors.average_power_w`. Warnings come at 30%, 15% and 5% of that estimate.
@@ -324,10 +390,17 @@ tune after user testing:
 * **Far-away traffic lights:** across a 15-20 m road a pedestrian signal is
   only about 5 x 9 pixels in the 360 x 640 picture, too small for
   YOLO. `modules.light_zoom: true` adds a second, enlarged look above the
-  horizon every few frames. It is off until it has been tried on the Pi:
-  check the frame rate, and whether far lights are then announced.
-* **The rear radar** has not yet been checked outdoors. The design document asks
-  whether it gives at least 1 s warning for a bicycle.
+  horizon every few frames. In the simulator (`tools/bench_modules.py
+  lights`) it finds a far light 12-25 m earlier, but the colour is read from
+  the same small picture, so only "traffic light unclear" comes earlier; the
+  colour is said at the same distance either way, and never wrongly. It costs
+  a third more detector runs. It stays off until `check_hardware.py lights`
+  and a walk on the Pi show the colour earlier too.
+* **The rear radar** has not yet been checked outdoors (see
+  docs/first-pi-test.md, step 6). Targets seen fewer than 3 times, or jumping
+  about, are ignored as ghosts. In the simulator, with 6 m of range, it warns
+  1.5 s ahead of a jogger (3.5 m/s), 1.0 s ahead of a bicycle at 5 m/s and
+  0.5 s at 7 m/s. The design document asks for at least 1 s for a bicycle.
 * **YOLO licence:** YOLOv8/YOLO11 weights are AGPL-3.0. That's fine for research
   and competitions; get a licence or switch models before selling.
 * **What v1 can't do:** it can't see past a person standing right in front, and
@@ -352,6 +425,10 @@ soundvision/
   audio/            tones, speech cache (Piper / espeak-ng), mixer
   sensors/          ultrasonic, radar, IMU, buttons
   modules/          traffic light, zebra crossing, steps
+  live.py           starts every part for the live loop
+  recording.py      --record and --replay
+  soak.py, lightcheck.py, distancecheck.py, radarlog.py   the first-day checks
+  fakes.py          fake sensors for laptop runs and tests
   sim.py            simulated world, hardware specs and scenarios
   simscenes.py      harder stairs, look-alikes and traffic light crops for testing
   simsession.py     runs one scenario step by step and measures it
@@ -360,7 +437,8 @@ soundvision/
   hud.py            debug window
 simulator.py        starts the simulator app (run_simulator.bat / .sh)
 tools/              check_hardware.py, calibrate_camera.py, make_demo.py, bench_modules.py,
-                    sweep_mount.py
+                    sweep_mount.py, radar_report.py, replay_to_test.py
+docs/               first-pi-test.md: the first day's checks on the Pi
 casing/             3D-printed casing: STL files to print, STEP, drawing, and the
                     build123d source with fit checks (see casing/README.md)
 deploy/             install.sh, soundvision.service
