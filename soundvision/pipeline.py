@@ -89,6 +89,8 @@ class Pipeline:
         self.monitors = Monitors(cfg.monitors, cfg.mount, start_time, read_hw=read_hw)
         self.engine = AlertEngine(cfg)
         self.frame_no = 0
+        self.memory_level = 0          # highest level reached (see save_memory)
+        self.dropped: List[str] = []   # features switched off to save memory or after an error
         self.last: Optional[StepResult] = None
         self.recent: List[Alert] = []
         self._dets: List[Detection] = []
@@ -141,15 +143,25 @@ class Pipeline:
 
         events = []
         if frame is not None:
+            # Extras: if one fails (even for lack of memory), switch it off and
+            # carry on with the obstacle warnings.
             if self.lights is not None:
-                ev = self.lights.update(tracks, frame, now)
-                if ev:
-                    events.append(ev)
+                try:
+                    ev = self.lights.update(tracks, frame, now)
+                    if ev:
+                        events.append(ev)
+                except Exception as exc:
+                    self._drop("traffic lights", exc)
             if self.patterns is not None:
-                mask = [t.det.box for t in tracks]
-                events.extend(self.patterns.update(frame, self.ground, mask, now))
+                try:
+                    mask = [t.det.box for t in tracks]
+                    events.extend(self.patterns.update(frame, self.ground, mask, now))
+                except Exception as exc:
+                    self._drop("steps and zebra crossings", exc)
 
         status = self.monitors.update(now, frame, pose)
+        if status.memory_level > self.memory_level:
+            self.save_memory(status.memory_level)
         alerts, beep = self.engine.update(scene, status, events, now)
 
         for ev in self.buttons.drain():
@@ -166,6 +178,51 @@ class Pipeline:
         self.recent = (self.recent + alerts)[-10:]
         self.last = StepResult(scene, status, alerts, beep, tracks, depth_res, list(dets))
         return self.last
+
+    def save_memory(self, level: int) -> None:
+        """Drop extras as free memory runs short, least important first, so the
+        obstacle warnings (detector, tracker, ultrasonic, radar, alerts) are the
+        last thing left. Levels only go up: a dropped feature stays off until
+        SoundVision restarts. The monitors say "memory low, obstacle warnings
+        only" from level 2."""
+        if level <= self.memory_level:
+            return
+        self.memory_level = level
+        if level >= 1:
+            if self.cfg.modules.light_zoom:
+                self.cfg.modules.light_zoom = False
+                self._zoom_dets = []
+                self.dropped.append("traffic light zoom")
+            saver = getattr(self.audio, "save_memory", None)
+            if saver is not None:
+                saver(level)
+        if level >= 2:
+            if self.lights is not None:
+                self.lights = None
+                self.dropped.append("traffic lights")
+            if self.patterns is not None:
+                self.patterns = None
+                self.dropped.append("steps and zebra crossings")
+            if self.depth is not None:
+                try:
+                    self.depth.close()
+                except Exception:
+                    pass
+                self.depth = None
+                self.dropped.append("depth model")
+        if level >= 3:
+            import gc
+            gc.collect()
+        log.warning("free memory short (level %d): switched off %s", level,
+                    ", ".join(self.dropped) or "nothing yet")
+
+    def _drop(self, name: str, exc: Exception) -> None:
+        log.error("%s failed and is switched off: %s", name, exc)
+        if name == "traffic lights":
+            self.lights = None
+        elif name == "steps and zebra crossings":
+            self.patterns = None
+        self.dropped.append(name)
 
     def _zoom_for_lights(self, frame: np.ndarray) -> List[Detection]:
         """Traffic lights found in an enlarged view of the middle of the frame,

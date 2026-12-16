@@ -63,6 +63,19 @@ def read_throttled() -> Optional[int]:
         return None
 
 
+def memory_level(free_mb: Optional[float], warn_mb: float) -> int:
+    """0 = fine, 1 = tight, 2 = low, 3 = critical (see MonitorConfig.mem_warn_mb)."""
+    if free_mb is None:
+        return 0
+    if free_mb < warn_mb / 2:
+        return 3
+    if free_mb < warn_mb:
+        return 2
+    if free_mb < 2 * warn_mb:
+        return 1
+    return 0
+
+
 class _Hold:
     """True only after a condition has held for `hold_s` seconds."""
 
@@ -162,9 +175,11 @@ class Monitors:
             events.append(ModuleEvent("power", ["power low"], Priority.SYSTEM, "system"))
 
         st.mem_available_mb = self.mem_mb
-        st.low_memory = self.mem_mb is not None and self.mem_mb < self.cfg.mem_warn_mb
+        st.memory_level = memory_level(self.mem_mb, self.cfg.mem_warn_mb)
+        st.low_memory = st.memory_level >= 2
         if st.low_memory:
-            events.append(ModuleEvent("memory", ["memory low"], Priority.SYSTEM, "system"))
+            events.append(ModuleEvent("memory", ["memory low", "obstacle warnings only"],
+                                      Priority.SYSTEM, "system"))
 
         st.battery_pct = self.battery_pct(now)
         for level in sorted(self.cfg.battery_warn_pct, reverse=True):

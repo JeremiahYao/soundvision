@@ -273,7 +273,13 @@ class MonitorConfig:
     battery_usable_fraction: float = 0.8
     average_power_w: float = 8.0
     battery_warn_pct: List[int] = field(default_factory=lambda: [30, 15, 5])
-    # The Pi 5 has 1 GB of RAM: say "memory low" when less than this is free.
+    # The Pi 5 has 1 GB of RAM. When free memory runs short, extras are dropped
+    # in steps so obstacle warnings keep going (Pipeline.save_memory):
+    #   below 2 x mem_warn_mb: traffic light zoom off, voice unloaded for good
+    #   below mem_warn_mb: say "memory low, obstacle warnings only"; traffic
+    #     lights, steps, zebra crossings and the depth model stop
+    #   below mem_warn_mb / 2: only the essential phrases stay in memory
+    # Dropped features stay off until SoundVision restarts.
     mem_warn_mb: float = 60.0
     adjust_hold_s: float = 3.0
 
