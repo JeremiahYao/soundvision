@@ -1,0 +1,5 @@
+note: 'Example made from the simulator''s glass_door scenario, not a real walk: only
+  the ultrasonic sensor sees a glass door, and it must still be warned about.'
+say:
+- obstacle ahead
+not_say: []
