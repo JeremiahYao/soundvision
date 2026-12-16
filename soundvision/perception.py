@@ -176,7 +176,7 @@ class SceneBuilder:
             return None
         return Obstacle(source="ultrasonic", label="obstacle", forward_m=d, lateral_m=0.0,
                         in_corridor=True, height_band="body", closing_mps=speed,
-                        ttc_s=d / speed)
+                        ttc_s=d / speed, held=True)
 
     # -- depth ---------------------------------------------------------------
     def depth_closing(self, obs: Obstacle, now: float) -> None:
@@ -204,9 +204,8 @@ class SceneBuilder:
 
         clear_to = depth.corridor_clear_to_m if depth_ok else None
         for us in self.ultrasonic_obstacles(ultrasonic_m, now, clear_to):
-            coasting = us.forward_m != ultrasonic_m
             match = self._closest_corridor(obstacles, us.forward_m, max_lateral=0.6)
-            if match is None and not coasting:
+            if match is None and not us.held:
                 # A camera object straight ahead whose distance is unreliable (feet out
                 # of view) or further than the echo is most likely the same thing.
                 ahead = [o for o in obstacles if o.in_corridor and not o.behind

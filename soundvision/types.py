@@ -93,6 +93,8 @@ class Obstacle:
     behind: bool = False
     # True when the distance is an upper bound (object cut off by the frame edge).
     distance_is_max: bool = False
+    # True for an ultrasonic obstacle kept after it left the beam (not measured now).
+    held: bool = False
 
     @property
     def side(self) -> str:
