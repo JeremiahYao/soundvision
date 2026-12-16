@@ -147,10 +147,15 @@ Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
      ultrasonic beam **5 deg above the camera** (11 deg below horizontal), and
      the rear radar pod **just below the base of the neck, aimed 5 deg up**.
      The ultrasonic then warns about glass, poles and overhangs from about
-     1.5 m. Aimed higher it would reach further (2.7 m at 5 deg above
+     1.45 m. Aimed higher it would reach further (2.4 m at 5 deg above
      horizontal) but it also hears door frames and walkway roofs, and the
      doorway and covered_walkway scenarios fail. If you mount it differently,
-     set `ultrasonic.mount_pitch_deg` to its angle relative to the camera.
+     set `ultrasonic.mount_pitch_deg` to its angle relative to the camera, and
+     `ultrasonic.below_camera_m` to how far its centre sits below the lens
+     (0.07 m in this casing).
+   * If the device says "adjust device", the camera has been tilted less than
+     10 deg or more than 22 deg for 3 s: the harness has slipped. Put it back
+     to 16 deg.
 5. Optional, but better distances near the picture edges:
    `tools/calibrate_camera.py --square-mm 25` with a printed chessboard.
 
@@ -245,7 +250,7 @@ What it does:
 * **Code folder:** the app runs whatever SoundVision code is in the folder you
   pick. Edit the code, press **Reload code**, press **Play**, and you hear the
   change straight away. No restart.
-* **Scene:** pick one of the 12 scenarios and change it: walking speed, how far
+* **Scene:** pick one of the 15 scenarios and change it: walking speed, how far
   away the object starts, how fast it comes at you, how far to the side.
 * **Hardware tabs:** camera resolution and lens, camera height and tilt, chest
   bounce, ultrasonic beam and range, radar range and noise, Pi frame rate and
@@ -283,13 +288,27 @@ tune after user testing:
 * `detector.score_threshold` (0.35): lower means fewer misses but more false alarms.
 * `monitors.average_power_w` (8.0): measure it so the battery estimate is right.
 * `modules.light_zoom` (false): second look for far-away traffic lights.
+* `ultrasonic.hold_s` (1.5): how long an obstacle that left the ultrasonic beam
+  is still warned about.
 
 ## Known limits
 
-* **Ultrasonic aim.** Keep the ultrasonic sensor at the same tilt as the camera.
-  Aimed higher, it warns earlier about glass doors and head-height signs, but in
-  the simulator it then calls door frames and covered-walkway roofs obstacles.
-  Door side posts are not simulated, so check doorways on the real device.
+* **Ultrasonic aim.** The casing aims the ultrasonic sensor 5 deg above the
+  camera (11 deg below horizontal), and `ultrasonic.mount_pitch_deg: -5` tells
+  the software so. That is the highest aim at which, in the simulator, door
+  frames (2.05 m) and covered-walkway roofs (2.5 m) are not called obstacles;
+  aimed 10 deg above the camera it would warn earlier (about 1.8 m instead of
+  1.45 m) but calls every door frame an obstacle. Door side posts are not
+  simulated, so check doorways on the real device.
+* **Forehead-height obstacles** (an awning, a low sign, a branch). The top
+  edge of the ultrasonic beam passes under them about 1 m before the user
+  reaches them. So something that was coming closer when it left the beam is
+  kept for up to 1.5 s (`ultrasonic.hold_s`), moving closer at the walking
+  speed, and still gets "stop". The sensor can't tell whether it left the beam
+  upward or sideways, so a post up to about 1 m beside the path can also get
+  "stop" in `geometry` mode (it already got "obstacle ahead"). In `hailo` mode
+  the depth map cancels that when it sees the path clear, and tracks the
+  obstacle itself all the way in.
 * **1 GB of RAM is untested.** To save memory, the voice unloads after 60 s
   unused (saved phrases such as "stop" still play; a new phrase reloads it,
   about a second's delay), and `install.sh` turns on compressed memory (zram).
@@ -309,11 +328,14 @@ tune after user testing:
   grates) are called steps. That is simulation: test on real stairs, with a
   spotter. Going-down steps and kerbs are not detected (design doc: v2).
 * **Zebra crossing** detection is tuned on simulated scenes only.
-* **Ultrasonic near the ground echo:** readings within 0.25 m of where the
-  beam would hit the ground (about 3 m ahead at the default height and tilt) are
-  ignored, so the ultrasonic sensor misses an object at exactly that distance
-  until it is closer. The camera still sees it. The simulator shows this as
-  "ignored: could be the ground".
+* **Ultrasonic range is short:** the lower edge of the beam hits the ground
+  about 1.9 m ahead (sensor 1.23 m up, 72 mm below the lens, beam 11 deg down
+  and 30 deg either side). Every reading from 0.25 m short of that onward
+  (`ultrasonic.ground_echo_margin_m`), so from about 1.6 m, is ignored, because
+  it could be the ground. The ultrasonic sensor therefore only reports things
+  closer than about 1.6 m. The camera still sees things further away that YOLO
+  knows, and in `hailo` mode anything in the path. The simulator shows ignored
+  readings as "ignored: could be the ground".
 * **The traffic light** is read by colour and needs several frames to agree. It
   never says it is safe to cross, and never says green while red was seen in
   the last 3 frames. The lamp is found by its colour (lit LEDs often record as

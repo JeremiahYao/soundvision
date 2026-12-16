@@ -260,7 +260,7 @@ class ModuleConfig:
     # Second look for far-away traffic lights: every Nth frame, run the
     # detector again on the middle half of the frame above the horizon,
     # enlarged 2x. A pedestrian signal across a 15-20 m road is only about
-    # 4 x 8 pixels in the 640 x 480 frame, too small for YOLO to find. Costs
+    # 5 x 9 pixels in the 360 x 640 picture, too small for YOLO to find. Costs
     # one extra detector run every Nth frame. Off until tested on the Pi.
     light_zoom: bool = False
     light_zoom_every: int = 3
