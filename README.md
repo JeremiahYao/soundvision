@@ -206,9 +206,13 @@ python -m soundvision --sim all
 python -m soundvision --sim bicycle_fast --show
 python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
 python -m soundvision --video walk.mp4     # a recorded walk
-python -m pytest                           # 83 tests (1 needs a screen)
+python -m pytest                           # 114 tests (the 3 simulator app tests need Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
+
+GitHub runs the same checks on every push and pull request
+(`.github/workflows/tests.yml`): pyflakes, the tests, and every scenario with
+the default settings and with `config.yaml`.
 
 In the debug window: `w` = what's ahead, `b` = battery, `m` = quiet mode, `q` = quit.
 
