@@ -36,7 +36,7 @@ python casing/drawing.py
 | `gopro_adapter` | 1 | base down | print this first and test it on the harness buckle |
 | `button_cap_round`, `button_cap_square` | 1 each | flange down | |
 | `radar_pod` | 1 | radome face down | |
-| `radar_lid` | 1 | standing on its long edge | the arrow on it points up when worn |
+| `radar_lid` | 1 | standing on its long edge | use a brim; the arrow on it points up when worn |
 
 All parts print without supports. Settings: PLA, 0.2 mm layers, 4 walls, 25%
 infill. About 110 g of filament in total.
@@ -74,8 +74,10 @@ Also needed: the Raspberry Pi 5 camera cable (22-pin to 15-pin, 200 mm), a
 4. Ultrasonic in its cradle with the cable side up; cradle screwed under the
    shell; its plug goes in through the hole in the bottom.
 5. Connect the camera ribbon (it can run over the top edge of the HAT to the
-   CAM/DISP 0 connector), the sensor and button wires, then close with the four
-   M3 x 12 screws.
+   CAM/DISP 0 connector). Solder the sensor and button wires onto the GPIO pins
+   that stick up through the AI HAT+ (jumper plugs are too long to fit), then
+   close with the four M3 x 12 screws, with TOP on the back plate upwards.
+   The microSD card can only come out with the back plate off.
 6. Check: `tools/check_hardware.py camera` (picture the right way up), `imu`,
    `ultrasonic`, `radar`.
 
@@ -98,14 +100,14 @@ These sizes weren't on a drawing; measure them before printing everything
   `ACTUATOR_H` before printing the shell.
 * **GPIO wires**: there is 14.3 mm between the top of the AI HAT+ and the front
   wall (`GPIO_WIRE_H` reserves 12 mm). Wires soldered onto the GPIO pins fit.
-  Plugged jumper wires don't: the plug alone is 14 mm long. To use jumper
-  wires, set `CAV_Y = 48.0` (the case gets 10 mm deeper) and rebuild.
+  Plugged jumper wires don't: the plug alone is 14 mm long. **We solder them.**
+  (To use jumper wires instead, set `CAV_Y = 48.0`: the case gets 10 mm deeper.)
 * **Radome**: the radar looks through 1.2 mm of plastic. Compare its range with
   and without the pod on the first test.
 
 Other notes: the back plate fits only one way round (the Pi's USB ports face
-the big opening on the wearer's right), so mark it before assembly; the
-microSD card can only be swapped with the back plate off; the AI HAT+ is rated
+the big opening on the wearer's right); "TOP" and an arrow are engraved on its
+outside. The microSD card can only be swapped with the back plate off; the AI HAT+ is rated
 for 0-50 °C around it, so for outdoor trials in strong sun PETG is safer than
 PLA, and the top vents make the case splash-prone, not rainproof. Print time at
 0.2 mm layers, 4 walls and 25 % infill is about 13 h 40 min in total on a

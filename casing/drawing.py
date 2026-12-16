@@ -149,7 +149,7 @@ def main():
         ("gopro_adapter", "1", "base down"),
         ("button caps (round, square)", "2", "flange down"),
         ("radar_pod", "1", "radome face down"),
-        ("radar_lid", "1", "standing on its long edge"),
+        ("radar_lid", "1", "standing on its long edge, brim"),
     ]
     y = 0.98
     ax.text(0, y, "SoundVision v1: chest unit casing", fontsize=16, weight="bold", va="top")

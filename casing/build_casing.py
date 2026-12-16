@@ -36,7 +36,7 @@ import math
 from pathlib import Path
 
 from build123d import (Align, Axis, Box, Cone, Cylinder, Polygon, Pos, Rot,
-                       RectangleRounded, Plane, Solid, export_step, export_stl,
+                       RectangleRounded, Plane, Solid, Text, export_step, export_stl,
                        extrude)
 
 HERE = Path(__file__).resolve().parent
@@ -372,6 +372,15 @@ def chest_back():
     for x, z in gp_screw_points():
         plate -= cyl_y(x, z, -BACK_T - 1, 1.0, 3.3)
         plate -= cone_y(x, z, 0.01, -1.7, 6.6, 3.0)
+
+    # "TOP" and an arrow on the outside: the plate fits only one way round
+    # (the Pi's USB ports face the big opening on the wearer's right)
+    depth = 0.6
+    arrow = Polygon((0, 7), (-4.5, 1.5), (-1.6, 1.5), (-1.6, -4), (1.6, -4), (1.6, 1.5), (4.5, 1.5), align=None)
+    # drawn in X-Y (y = up), turned so y -> Z and the depth goes into the plate
+    mark = Pos(0, 16.0, 0) * extrude(arrow, depth + 0.01, dir=(0, 0, 1))
+    mark += Pos(0, 26.5, 0) * extrude(Text("TOP", 6.0), depth + 0.01, dir=(0, 0, 1))
+    plate -= Pos(0, -BACK_T + depth, 0) * Rot(90, 0, 0) * mark
     return plate
 
 
@@ -428,9 +437,17 @@ def ultrasonic_cradle():
     # cable notch in the upper rail (the cable leaves the middle of a long side; fit
     # the sensor with its cable side up)
     notch = [p(u_top_in - 0.5, 0.5), p(u_top_out + 8, 0.5), p(u_top_out + 8, n_back + 0.01), p(u_top_in - 0.5, n_back + 0.01)]
-    part -= profile_yz(notch, -7.0, 7.0)
-    # cable channel up through the web and plate into the unit
-    part -= box(-7.0, 7.0, 29.5, 39.0, z_pb - 12.0, z_pt + 1)
+    # its far end is a 45 deg gable too (the cradle prints standing on its -X end)
+    ny = [q[0] for q in notch]
+    nz = [q[1] for q in notch]
+    y0, y1 = min(ny), max(ny)
+    roof = Polygon((-8.0, y0), (7.0, y0), (7.0 + (y1 - y0) / 2, (y0 + y1) / 2), (7.0, y1), (-8.0, y1), align=None)
+    roof = Pos(0, 0, min(nz) - 1) * extrude(roof, max(nz) - min(nz) + 2, dir=(0, 0, 1))
+    part -= profile_yz(notch, -7.0, 7.0 + (y1 - y0) / 2 + 1) & roof
+    # cable channel up through the web and plate into the unit; its far end is a
+    # 45 deg gable so it prints standing up without a bridge
+    gable = Polygon((-7.0, 29.5), (7.0, 29.5), (11.75, 34.25), (7.0, 39.0), (-7.0, 39.0), align=None)
+    part -= Pos(0, 0, z_pb - 12.0) * extrude(gable, z_pt + 1 - (z_pb - 12.0), dir=(0, 0, 1))
 
     # tab slots through the back plate (M3 + nut, any hole spacing 67-82 mm)
     um = -US_W / 2
