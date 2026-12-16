@@ -344,7 +344,10 @@ soundvision/
   simapp.py         the simulator app window
   hud.py            debug window
 simulator.py        starts the simulator app (run_simulator.bat / .sh)
-tools/              check_hardware.py, calibrate_camera.py, make_demo.py, bench_modules.py
+tools/              check_hardware.py, calibrate_camera.py, make_demo.py, bench_modules.py,
+                    sweep_mount.py
+casing/             3D-printed casing: STL files to print, STEP, drawing, and the
+                    build123d source with fit checks (see casing/README.md)
 deploy/             install.sh, soundvision.service
 tests/              unit tests and every simulated scenario
 ```
