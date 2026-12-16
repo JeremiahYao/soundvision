@@ -134,6 +134,10 @@ class UltrasonicConfig:
     # further but reports door frames and walkway roofs as obstacles (scenarios
     # doorway and covered_walkway). 0 = same direction as the camera.
     mount_pitch_deg: float = -5.0
+    # How far the sensor sits below the camera lens when worn: the casing holds
+    # its centre about 72 mm below the lens (casing/build_casing.py, lens_xz()
+    # and us_point()). Used to work out where the beam meets the ground.
+    below_camera_m: float = 0.07
     # Half the beam width (A02YYUW datasheet: 60 deg sensing angle); used to
     # ignore echoes from the ground.
     half_beam_deg: float = 30.0

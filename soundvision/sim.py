@@ -319,7 +319,8 @@ class SimWorld:
         if self.t < self._us_next and self._us_value is not None:
             return self._us_value
         self._us_next = self.t + self.specs.ultra_period_s
-        h = self.cfg.mount.camera_height_m
+        # the sensor sits below the camera lens in the casing
+        h = self.cfg.mount.camera_height_m - self.cfg.ultrasonic.below_camera_m
         axis = self.true_pose().pitch_rad + math.radians(self.cfg.ultrasonic.mount_pitch_deg)
         beam = math.radians(self.cfg.ultrasonic.half_beam_deg)
         best = None

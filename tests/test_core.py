@@ -81,6 +81,27 @@ def test_ultrasonic_ignores_ground_echo():
     assert us.obstacle_distance(1.0, math.radians(10), 1.3) is None  # stale
 
 
+def test_ground_echo_uses_the_sensor_height_below_the_camera():
+    cfg = Config().ultrasonic
+    assert cfg.below_camera_m == pytest.approx(0.07)
+    us = Ultrasonic(cfg)
+    pitch = math.radians(16)
+    angle = pitch + math.radians(cfg.mount_pitch_deg + cfg.half_beam_deg)
+    assert us.ground_echo_m(pitch, 1.30) == pytest.approx((1.30 - 0.07) / math.sin(angle))
+    # worn at 16 deg, aimed 5 deg above the camera: readings from about 1.6 m on are ignored
+    assert us.ground_echo_m(pitch, 1.30) - cfg.ground_echo_margin_m == pytest.approx(1.62, abs=0.02)
+
+
+def test_simulated_ground_echo_matches_the_filter():
+    from soundvision.sim import Scenario, SimWorld
+    c = Config()
+    cam = CameraModel(c.camera.width, c.camera.height, c.camera.diag_fov_deg)
+    w = SimWorld(Scenario("empty", "", 1.0, user_speed=0.0, pitch_deg=16.0), c, cam)
+    w.specs.ultra_period_s = 0.0
+    echo = Ultrasonic(c.ultrasonic).ground_echo_m(math.radians(16), c.mount.camera_height_m)
+    assert w.ultrasonic() == pytest.approx(echo, abs=0.03)
+
+
 # --- radar -------------------------------------------------------------------
 
 def test_ld2450_decodes_documented_example():
