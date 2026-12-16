@@ -35,6 +35,11 @@ class SceneBuilder:
         # Readings of the same echo over the last few seconds, to work out the
         # walking speed toward it (see _echo_speed).
         self._us_long: List[Tuple[float, float]] = []
+        # Range and beam top-edge angle where the last echo was lost, the
+        # camera's verdict on it (exitcheck.py) and the newest picture.
+        self._us_exit: Optional[Tuple[float, float]] = None
+        self.exit_verdict = None
+        self.frame = None
         # Last ultrasonic obstacle (time, metres, closing speed), kept for a short
         # time after it leaves the beam: see ultrasonic_obstacles().
         self._us_last: Optional[Tuple[float, float, float]] = None
@@ -168,12 +173,18 @@ class SceneBuilder:
         lost is kept for up to ultrasonic.hold_s, moved closer at the speed it
         was closing (for something standing still: the walking speed). Anything
         the sensor reports closer than the ground echo (about 1.7 m) is low
-        enough to hit a 1.70 m user's head, so this errs on the side of a
-        warning or "stop" the user did not need, never silence: a post or pole
-        up to about 1 m beside the path leaves the beam sideways at the same
-        distance and is also held. With the depth model on (`clear_to_m`, how
-        far the depth map sees the corridor clear), a held obstacle is dropped
-        when the depth map sees nothing there.
+        enough to hit a 1.70 m user's head.
+
+        The sensor can't tell whether the echo left through the top of the
+        beam (an awning) or its side (a post up to about 1 m beside the path,
+        a door frame). Two things drop the hold for a side exit:
+        * the camera picture shows a post standing where one would leave the
+          side of the beam, and no awning edge where one would leave the top
+          (exitcheck.py, ultrasonic.exit_check);
+        * with the depth model on (`clear_to_m`, how far the depth map sees the
+          body-width corridor clear), the depth map sees nothing there, as long
+          as the camera can see up to head height at that distance.
+        When neither is sure, the hold stays: a needless "stop" rather than none.
 
         A held obstacle starts where something leaving through the top of the
         beam would be (forward = range x cos of the beam's top-edge angle) and
@@ -204,11 +215,37 @@ class SceneBuilder:
                     speed = coast.closing_mps      # keep the speed through a noisy reading
                 fwd = us.forward_m * math.cos(top_edge)
                 self._us_last = (now, fwd, speed) if speed > 0.0 else None
+                self._us_exit = (us.forward_m, top_edge)
+                self.exit_verdict = None
         elif coast is not None:
-            out.append(coast)
+            if self.exit_verdict is None and self._us_exit is not None:
+                self.exit_verdict = self._check_exit(pose)
+            if self.exit_verdict is not None and self.exit_verdict.side:
+                self._us_last = None           # a post beside the path: no hold
+            else:
+                out.append(coast)
         else:
             self._us_last = None
         return out
+
+    def _check_exit(self, pose: Optional[Pose]):
+        """Ask the camera whether the echo left through the side of the beam
+        (exitcheck.py). Only in the moment the echo is lost; cheap (two small
+        edge checks on a half-size picture)."""
+        uc = self.cfg.ultrasonic
+        if not uc.exit_check or self.frame is None or pose is None:
+            return None
+        from .exitcheck import classify_exit
+        r, top_edge = self._us_exit
+        h = self.cfg.mount.camera_height_m - uc.below_camera_m
+        try:
+            v = classify_exit(self.frame, self.ground, r, h, top_edge)
+        except Exception as exc:                # never lose a warning to this check
+            log.warning("exit check failed: %s", exc)
+            return None
+        log.debug("ultrasonic echo lost at %.2f m: %s (post %.2f, awning %.2f)", r, v.reason,
+                  v.post_support, v.awning_support)
+        return v
 
     def _head_in_view(self, forward_m: float) -> bool:
         """Can the camera (and so the depth map) see the whole height a held

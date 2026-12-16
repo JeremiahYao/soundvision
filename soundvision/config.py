@@ -163,6 +163,10 @@ class UltrasonicConfig:
     # a few readings the speed is unknown, and a held obstacle that moves too
     # slowly gets its "stop" too late.
     hold_min_walk_mps: float = 0.8
+    # When the echo is lost, check the camera picture for a post standing
+    # beside the path where one would leave the side of the beam, and drop the
+    # hold if there is one and no awning edge (soundvision/exitcheck.py).
+    exit_check: bool = True
 
 
 @dataclass
