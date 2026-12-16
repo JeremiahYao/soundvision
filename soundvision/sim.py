@@ -41,6 +41,10 @@ class SimSpecs:
     # HLK-LD2450: about 10 frames/s, +-60 deg wide, about 0.15 m accuracy.
     radar_period_s: float = 0.1
     radar_half_fov_deg: float = 60.0
+    radar_half_vfov_deg: float = 35.0    # LD2450 datasheet: pitch +-35 deg
+    # The user's arms swing behind the back while walking (seen by the rear radar).
+    arm_swing_hz: float = 0.9
+    arm_reach_m: float = 0.37
     radar_range_m: float = 6.0
     radar_noise_m: float = 0.07
     # MPU-6050 after the filter.
@@ -88,6 +92,8 @@ class RearObject:
     lateral: float
     closing: float                   # m/s toward the user
     appear_at: float = 0.0
+    bottom: float = 0.0              # lowest and highest point above the ground (m)
+    height: float = 1.7
 
 
 @dataclass
@@ -342,23 +348,53 @@ class SimWorld:
         return self._us_value
 
     def radar_targets(self) -> List[RadarTarget]:
-        """LD2450 report: targets within range and +-60 deg, with noise, ~10 per second."""
+        """LD2450 report: targets within range, +-60 deg sideways and +-35 deg up/down
+        of where the pod is aimed (the user's own swinging arms included), with
+        noise, up to 3 targets, ~10 per second."""
         sp = self.specs
         if self.t < self._radar_next:
             return self._radar_value
         self._radar_next = self.t + sp.radar_period_s
         out = []
-        for r in self.sc.rear:
-            if self.t < r.appear_at or r.distance > sp.radar_range_m or r.distance < 0.3:
+        for d, lat, bottom, top in self._rear_things():
+            if d > sp.radar_range_m or d < 0.1:
                 continue
-            if abs(math.degrees(math.atan2(r.lateral, r.distance))) > sp.radar_half_fov_deg:
+            if abs(math.degrees(math.atan2(lat, d))) > sp.radar_half_fov_deg:
                 continue
-            d = r.distance + self.rng.gauss(0.0, sp.radar_noise_m)
+            if not self._in_radar_vfov(d, bottom, top):
+                continue
+            d = d + self.rng.gauss(0.0, sp.radar_noise_m)
             # sensor faces backward: its +x is the user's left
-            out.append(RadarTarget(x_mm=int(-r.lateral * 1000), y_mm=int(d * 1000),
+            out.append(RadarTarget(x_mm=int(-lat * 1000), y_mm=int(d * 1000),
                                    speed_cms=0, resolution_mm=360))
-        self._radar_value = out
-        return out
+        out.sort(key=lambda tg: tg.y_mm)
+        self._radar_value = out[:3]                   # the LD2450 reports up to 3 targets
+        return self._radar_value
+
+    def _in_radar_vfov(self, d: float, bottom: float, top: float) -> bool:
+        """Does any part of something d m behind, from `bottom` to `top` above the
+        ground, fall inside the radar's up/down coverage?"""
+        rc = self.cfg.radar
+        aim = -math.radians(rc.mount_pitch_deg)       # boresight elevation (+ = up)
+        half = math.radians(self.specs.radar_half_vfov_deg)
+        lo = math.atan2(bottom - rc.mount_height_m, d) - aim
+        hi = math.atan2(top - rc.mount_height_m, d) - aim
+        return hi >= -half and lo <= half
+
+    def _rear_things(self):
+        """(distance behind, lateral, bottom, top) of everything behind the radar,
+        including the user's own arms, which swing behind the back while walking."""
+        things = [(r.distance, r.lateral, r.bottom, r.bottom + r.height)
+                  for r in self.sc.rear if self.t >= r.appear_at]
+        if self.sc.user_speed > 0.2:
+            body = self.cfg.mount.user_height_m
+            sp = self.specs
+            for side, phase in ((-1, 0.0), (1, math.pi)):
+                swing = math.sin(2 * math.pi * sp.arm_swing_hz * self.t + phase)
+                if swing > 0:                          # arm behind the body
+                    d = 0.12 + (sp.arm_reach_m - 0.12) * swing
+                    things.append((d, side * 0.22, 0.46 * body, 0.62 * body))   # hand to elbow
+        return things
 
 
 # ---------------------------------------------------------------------------

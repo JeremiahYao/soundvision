@@ -200,3 +200,33 @@ def test_light_zoom_does_not_duplicate_a_light_already_found():
     c = Detection(box=(300, 50, 310, 70), score=0.8, class_id=TRAFFIC_LIGHT_ID)
     merged = merge_light_detections([a], [b, c])
     assert [d.box for d in merged] == [a.box, c.box]
+
+
+# --- rear radar mounting (simulator) ------------------------------------------------
+
+from soundvision.config import load_config  # noqa: E402
+from soundvision.sim import RearObject, Scenario, SimWorld  # noqa: E402
+from soundvision.simsession import SimSession  # noqa: E402
+
+
+def _rear_world(pitch_down: float, obj: RearObject) -> SimWorld:
+    cfg = load_config(None)
+    cfg.radar.mount_height_m, cfg.radar.mount_pitch_deg = 1.40, pitch_down
+    sc = Scenario("t", "", duration=1.0, user_speed=0.0, rear=[obj])
+    return SimWorld(sc, cfg, CameraModel(640, 480, 120.0))
+
+
+def test_radar_sees_only_inside_its_up_down_coverage():
+    # LD2450: +-35 deg up/down. A low object 1 m behind sits at -35..-54 deg.
+    low = RearObject(distance=1.0, lateral=0.0, closing=0.0, bottom=0.0, height=0.4)
+    assert _rear_world(0.0, low).radar_targets() == []          # aimed level: below the beam
+    assert len(_rear_world(25.0, low).radar_targets()) == 1     # aimed 25 deg down: inside
+
+
+def test_walking_arms_do_not_trigger_rear_alerts_at_the_casing_mount():
+    cfg = load_config(None)                                     # pod 1.40 m, aimed 5 deg up
+    sc = Scenario("walk", "Walking, nothing behind.", duration=10.0, user_speed=1.3,
+                  forbid=["approaching from behind"])
+    s = SimSession(sc, cfg, seed=1).run()
+    ok, _, present = s.verdict()
+    assert ok, present

@@ -134,9 +134,15 @@ Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
      * If either goes the wrong way, change `imu.axes` (e.g. `"x,-y,-z"`).
      * Then wear it, stand straight, and set `mount.imu_pitch_offset_deg` so the
        reading matches the camera's real tilt.
-   * Mount the ultrasonic sensor **level**. If it is tilted down with the
-     camera, its beam reaches the ground at about 2 m. The code ignores that
-     ground echo, but it can then only see about 2 m ahead.
+   * The casing sets the angles (see `tools/sweep_mount.py` for how they
+     were chosen): camera **12 deg below horizontal** when standing straight
+     (adjust the front plate until `check_hardware.py imu` reads about 12),
+     ultrasonic beam **17 deg above the camera** (5 deg above horizontal), and
+     the rear radar pod **just below the base of the neck, aimed 5 deg up**.
+     Aimed level, the ultrasonic's 60 deg beam meets the ground at about 2.6 m;
+     aimed 5 deg up, at about 3.1 m, so it can warn about glass and poles from
+     about 2.7 m. If you mount it differently, set `ultrasonic.mount_pitch_deg`
+     to its angle relative to the camera.
 5. Optional, but better distances near the picture edges:
    `tools/calibrate_camera.py --square-mm 25` with a printed chessboard.
 
@@ -202,7 +208,9 @@ hardware specs (`SimSpecs` in `soundvision/sim.py`, plus `config.yaml`):
   arrive one frame late (like the Pi at 15 fps).
 * **Ultrasonic sensor:** beam cone, about 10 readings a second, accuracy
   ±(1 cm + 0.3%), echoes off the ground.
-* **Radar:** 6 m range, ±60° field of view, 10 reports a second, about 7 cm noise.
+* **Radar:** 6 m range, ±60° sideways and ±35° up/down from where the pod is
+  aimed, 10 reports a second, about 7 cm noise, and the user's own arms
+  swinging behind them while walking.
 
 Change a setting in `config.yaml` (e.g. `mount.camera_height_m`) and the
 simulation changes with it. Every scenario also fails if a phrase is repeated
@@ -281,7 +289,7 @@ tune after user testing:
   spotter. Going-down steps and kerbs are not detected (design doc: v2).
 * **Zebra crossing** detection is tuned on simulated scenes only.
 * **Ultrasonic near the ground echo:** readings within 0.25 m of where the
-  beam would hit the ground (about 2 m ahead at the default height and tilt) are
+  beam would hit the ground (about 3 m ahead at the default height and tilt) are
   ignored, so the ultrasonic sensor misses an object at exactly that distance
   until it is closer. The camera still sees it. The simulator shows this as
   "ignored: could be the ground".

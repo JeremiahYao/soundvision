@@ -46,7 +46,9 @@ class MountConfig:
     # Used for the head-height part of the walking corridor.
     user_height_m: float = 1.70
     # Camera tilt below horizontal, used when the IMU is off or not working.
-    nominal_pitch_deg: float = 10.0
+    # The casing is designed for 12 deg (tools/sweep_mount.py camera: 10-15 deg
+    # works for every body height tested).
+    nominal_pitch_deg: float = 12.0
     # Camera pitch/roll minus IMU pitch/roll. Set with tools/check_hardware.py imu.
     imu_pitch_offset_deg: float = 0.0
     imu_roll_offset_deg: float = 0.0
@@ -107,10 +109,13 @@ class UltrasonicConfig:
     baudrate: int = 9600
     min_m: float = 0.25
     max_m: float = 4.5
-    # Mount angle relative to the camera body (0 = same direction as the IMU's forward).
-    mount_pitch_deg: float = 0.0
-    # Half the beam width; used to ignore echoes from the ground.
-    half_beam_deg: float = 25.0
+    # Mount angle relative to the camera, degrees down (- = up). The casing aims
+    # the beam 17 deg above the camera, i.e. 5 deg above horizontal when the camera
+    # is at 12 deg (tools/sweep_mount.py ultrasonic). 0 = same direction as the camera.
+    mount_pitch_deg: float = -17.0
+    # Half the beam width (A02YYUW datasheet: 60 deg sensing angle); used to
+    # ignore echoes from the ground.
+    half_beam_deg: float = 30.0
     # Readings this close to the expected ground echo are ignored.
     ground_echo_margin_m: float = 0.25
     # Readings older than this are treated as missing.
@@ -125,6 +130,13 @@ class RadarConfig:
     port: str = "/dev/ttyAMA2"
     baudrate: int = 256000
     max_range_m: float = 6.0
+    # Height of the radar pod on the upper back, and its tilt: degrees below
+    # horizontal (+ = aimed down, - = aimed up), with the user standing upright.
+    # The LD2450 sees +-35 deg up and down; keep the user's swinging arms below that.
+    # Used by the simulator (tools/sweep_mount.py radar): pod just below the base
+    # of the neck, aimed 5 deg up.
+    mount_height_m: float = 1.40
+    mount_pitch_deg: float = -5.0
     # Warn when something behind closes at least this fast...
     min_closing_mps: float = 1.2
     # ...and would reach the user within this many seconds.

@@ -12,3 +12,4 @@ calibration/
 .venv/
 *.mp4
 *.part
+sweep_results/
