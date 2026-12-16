@@ -91,6 +91,37 @@ class _RearTrack:
     def __init__(self, tid: int):
         self.id = tid
         self.history: deque = deque(maxlen=15)  # (t, distance, lateral)
+        self.first_t: Optional[float] = None
+        self.points = 0
+
+    def add(self, t: float, dist: float, lat: float) -> None:
+        if self.first_t is None:
+            self.first_t = t
+        self.points += 1
+        self.history.append((t, dist, lat))
+
+    def predicted(self, now: float) -> Tuple[float, float]:
+        """Where the target should be now, from its recent speed (a bicycle moves
+        0.5-0.7 m between two reports)."""
+        t, d, lat = self.history[-1]
+        return d - self.closing_speed() * (now - t), lat
+
+    def established(self, min_points: int, max_jitter_m: float) -> bool:
+        """Followed long enough, and moving smoothly (not a jumpy ghost)."""
+        if self.points < min_points:
+            return False
+        pts = list(self.history)[-6:]
+        if len(pts) < 3:
+            return True
+        t0 = pts[0][0]
+        ts = [p[0] - t0 for p in pts]
+        ds = [p[1] for p in pts]
+        n = len(ts)
+        mt, md = sum(ts) / n, sum(ds) / n
+        var = sum((t - mt) ** 2 for t in ts)
+        slope = sum((t - mt) * (d - md) for t, d in zip(ts, ds)) / var if var > 1e-9 else 0.0
+        rms = math.sqrt(sum((d - (md + slope * (t - mt))) ** 2 for t, d in zip(ts, ds)) / n)
+        return rms <= max_jitter_m
 
     def closing_speed(self, window_s: float = 0.8) -> float:
         pts = [p for p in self.history if self.history[-1][0] - p[0] <= window_s]
@@ -145,11 +176,13 @@ class Radar:
             # nearest-neighbour association with existing tracks
             unmatched = dict(self._tracks)
             for dist, lat in points:
-                best, best_d = None, 0.8
+                best, best_d = None, 9.9
                 for tid, tr in unmatched.items():
-                    _, pd, pl = tr.history[-1]
+                    pd, pl = tr.predicted(now)
                     d = math.hypot(dist - pd, lat - pl)
-                    if d < best_d:
+                    # until a track has a speed, allow for a fast rider (7 m/s)
+                    gate = 0.8 if len(tr.history) >= 3 else 1.0
+                    if d < gate and d < best_d:
                         best, best_d = tid, d
                 if best is None:
                     tr = _RearTrack(self._next_id)
@@ -157,7 +190,7 @@ class Radar:
                     self._tracks[tr.id] = tr
                 else:
                     tr = unmatched.pop(best)
-                tr.history.append((now, dist, lat))
+                tr.add(now, dist, lat)
             for tid, tr in list(self._tracks.items()):
                 if now - tr.history[-1][0] > 1.0:
                     del self._tracks[tid]
@@ -173,6 +206,8 @@ class Radar:
             t, dist, lat = tr.history[-1]
             if now - t > self.cfg.stale_s:
                 continue
+            if not tr.established(self.cfg.min_track_points, self.cfg.max_jitter_m):
+                continue            # too brief or jumpy: rain, leaves, the wearer's own arm
             closing = tr.closing_speed()
             ttc = dist / closing if closing > 0.05 else float("inf")
             out.append(Obstacle(source="radar", label="something", forward_m=-dist,

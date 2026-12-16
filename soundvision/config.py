@@ -160,6 +160,13 @@ class RadarConfig:
     # ...and would reach the user within this many seconds.
     alert_ttc_s: float = 3.0
     stale_s: float = 0.5
+    # A target counts only once it has been followed over at least this many
+    # reports (about 10 a second) and its distance changes smoothly (straight-
+    # line fit within max_jitter_m). Very brief or jumpy targets are rain,
+    # leaves, or the wearer's own arm. A longer wait would cost warning time:
+    # a bicycle at 5 m/s gets about 1 s of warning as it is.
+    min_track_points: int = 3
+    max_jitter_m: float = 0.25
 
 
 @dataclass

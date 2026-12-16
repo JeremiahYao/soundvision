@@ -114,6 +114,35 @@ def test_radar_reports_fast_approach_from_behind():
     assert obs[0].lateral_m == pytest.approx(-0.2)  # sensor's right = user's left
 
 
+def _tg(d, x=0.0):
+    return [RadarTarget(x_mm=int(x * 1000), y_mm=int(d * 1000), speed_cms=0, resolution_mm=0)]
+
+
+def test_radar_ignores_a_target_seen_in_only_two_reports():
+    r = Radar(Config().radar)
+    r.push(_tg(2.0), t=0.0)
+    r.push(_tg(1.5), t=0.1)
+    assert r.obstacles(0.1) == []
+
+
+def test_radar_ignores_a_jumpy_ghost_that_seems_to_close_fast():
+    # rain or leaves: four reports that jump about but drift closer. Without the
+    # smoothness check this reads as something closing at ~4 m/s, 0.3 s away.
+    r = Radar(Config().radar)
+    for i, d in enumerate([2.3, 1.6, 2.2, 1.5, 1.9, 1.2]):
+        r.push(_tg(d), t=0.1 * i)
+    assert r.approaching(0.5) == [] and r.obstacles(0.5) == []
+
+
+def test_radar_follows_a_7_mps_bicycle_and_warns():
+    r = Radar(Config().radar)
+    for i in range(8):
+        r.push(_tg(6.0 - 0.7 * i, 0.3), t=0.1 * i)
+    tracks = r.obstacles(0.7)
+    assert len(tracks) == 1 and tracks[0].closing_mps == pytest.approx(7.0, rel=0.1)
+    assert r.approaching(0.7)
+
+
 # --- IMU --------------------------------------------------------------------
 
 def test_accel_angles_signs():
