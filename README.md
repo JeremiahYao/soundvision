@@ -206,7 +206,7 @@ python -m soundvision --sim all
 python -m soundvision --sim bicycle_fast --show
 python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
 python -m soundvision --video walk.mp4     # a recorded walk
-python -m pytest                           # 250 tests (the 3 simulator app tests need Tk and a screen)
+python -m pytest                           # 258 tests (the 3 simulator app tests need Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
@@ -281,6 +281,60 @@ What it **can** check: geometry, timing, time to collision, alert wording,
 priorities and repeats. What it **cannot** check: how well YOLO detects real
 people, bikes and traffic lights in real light, glare, rain or at night. That
 needs real recordings and real testing.
+
+### Testing the exit check on photos
+
+Before the Pi arrives, the camera exit check (see "Forehead-height obstacles"
+under Known limits) can be tried on phone photos of real places. It is the
+check that decides whether a lost echo was a post beside the path (no "stop")
+or something at head height (keep "stop"), and so far it has only seen
+simulated pictures. Photos of places where it gets it wrong are the most
+useful thing the team can collect.
+
+What to photograph (several of each, in sun, shade and at dusk):
+
+* awnings and shop canopies over the walkway, including pale ones against a
+  bright sky and dark ones in deep shade;
+* hanging signs, especially narrow ones (20-30 cm) and ones next to a lamp
+  post;
+* branches across the path at head height, with the trunk beside the path;
+* covered-linkway posts and lamp posts 0.5-0.7 m beside the walking line,
+  with nothing overhead (these should get no "stop").
+
+How to take each photo:
+
+1. Hold the phone at your chest, at the height the device will be
+   worn (about 1.3 m from the ground; measure it once). Use portrait
+   orientation, back camera, no zoom (1x), no wide-angle or portrait mode.
+2. Tilt the top of the phone away from you so it looks about 16 degrees
+   down, like the device's camera. A spirit-level or angle app helps: on most
+   phones the screen then reads 74 degrees from horizontal. Write down the
+   angle if it is not 16.
+3. Stand on the walking line, facing along the path, where the echo would be
+   lost: about 1.0-1.2 m from an awning, sign or branch, about 0.9-1.3 m from
+   a post beside the path.
+4. With a tape measure, measure the straight-line distance from the phone's
+   lens to the nearest point of the thing (the lower front edge of the
+   awning, sign or branch; the nearest face of the post). Write it down next
+   to the photo's file name, with the phone height and angle.
+5. Look up the phone camera's field of view (the diagonal angle; about 75-80
+   degrees for most main cameras). The device's camera is 79 degrees
+   (`--fov 79`, the default).
+
+Then run, for each photo:
+
+```
+python tools/exit_check_photo.py awning1.jpg --range 1.1 --height 1.3 --tilt 16 --fov 77
+```
+
+It prints the decision ("KEEP STOP" or "post beside the path: no stop") and
+the two scores, and saves `awning1_exitcheck.jpg` with the strips it checked
+drawn on: post strips in green (a clear post), yellow (weak) or red (none);
+overhead pieces in blue, bright where an edge is strong enough to keep the
+"stop"; the best of each drawn thick. A wrong decision on an awning, sign or
+branch ("no stop") is a safety problem: send the photo, the marked copy and
+the measurements to whoever maintains `soundvision/exitcheck.py`. A wrong
+decision on a post ("KEEP STOP") is a false alarm, also worth sending.
 
 ## Settings
 
@@ -439,7 +493,7 @@ soundvision/
   hud.py            debug window
 simulator.py        starts the simulator app (run_simulator.bat / .sh)
 tools/              check_hardware.py, calibrate_camera.py, make_demo.py, bench_modules.py,
-                    sweep_mount.py
+                    exit_check_photo.py, sweep_mount.py
 casing/             3D-printed casing: STL files to print, STEP, drawing, and the
                     build123d source with fit checks (see casing/README.md)
 deploy/             install.sh, soundvision.service
