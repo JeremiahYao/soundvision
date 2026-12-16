@@ -11,9 +11,8 @@ unreliable and the pipeline falls back to geometry and ultrasonic.
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
