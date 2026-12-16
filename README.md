@@ -336,10 +336,17 @@ tune after user testing:
   tree whose branch crosses the path, still echoes after the sign or branch
   has left the beam. Each reading is used once, with its own time.
   The sensor can't tell whether it left the beam upward or sideways, so the
-  camera decides (`ultrasonic.exit_check`): if the picture shows a post
-  standing where it would leave the side of the beam, and no edge where an
-  awning would be, the hold is dropped. If the picture is dark, blurred or
-  unclear, the hold is kept ("stop"), because that is the safer mistake. In
+  camera decides (`ultrasonic.exit_check`), and only when the echo has
+  really gone (not when another echo carries on, such as the lamp post next
+  to a sign). The hold is dropped only for a clear post (an edge over at
+  least 70% of the post line) standing where it would leave the side of the
+  beam, with clearly no overhead edge: the overhead edge is looked for in
+  12 cm pieces across 0.9 m, and any piece with an edge over 30% of it keeps
+  the hold, so a 20 cm sign or a 5 cm branch is enough. An awning that shows
+  no edge (as bright as the sky, or dark in deep shadow) has no post either,
+  so it keeps "stop". If the picture is dark, blurred or unclear, the hold is
+  kept, because that is the safer mistake. To try the check on real photos,
+  see "Testing the exit check on photos" below. In
   `hailo` mode the depth map can also drop the hold, but only where the camera
   sees up to head height. This check is tuned on simulated pictures only:
   on the real device an awning with a faint edge next to a post or door

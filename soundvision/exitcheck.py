@@ -17,10 +17,13 @@ angles, each hypothesis says exactly where the thing must be in the picture:
 * top: a horizontal edge across the walking path at the height and distance
   where the beam's top edge is.
 
-The hold is dropped only when there is a post-like edge where a side post would
-be AND no awning-like edge where the top hypothesis puts one. Anything unclear
-(no picture, too dark, both edges, neither) keeps the hold: a needless "stop"
-is better than none under an awning.
+The hold is dropped only when there is a clear post-like edge where a side
+post would be AND clearly no overhead edge where the top hypothesis puts one.
+The overhead edge is looked for in short pieces (12 cm) across the whole
+walking corridor, so a hanging sign 0.2 m wide or a thin branch counts as
+much as a wide awning. Anything unclear (no picture, too dark, a faint edge,
+both edges, neither) keeps the hold: a needless "stop" is better than none
+under an awning.
 """
 from __future__ import annotations
 
@@ -34,9 +37,10 @@ from .geometry import GroundModel
 
 SIDE_ANGLES_DEG = tuple(range(22, 33))     # where a side post leaves the 30 deg beam
 POST_HEIGHTS = (0.3, 1.5)                  # the part of a post that is checked (above the cane)
-PATH_HALF_M = 0.35                         # width of the awning edge that is checked
+PATH_HALF_M = 0.45                         # half the width across which an overhead edge is looked for
+PIECE_M = 0.12                             # ... in pieces this wide (a narrow sign or a branch)
 POST_SUPPORT = 0.7                         # share of the post line that must be an edge
-AWNING_SUPPORT = 0.5                       # an awning edge this strong keeps the hold
+AWNING_SUPPORT = 0.3                       # any piece of overhead edge this strong keeps the hold
 MIN_SAMPLES = 12
 
 
@@ -62,6 +66,31 @@ class _Gradients:
         self.scale = scale
         self.h, self.w = g.shape
         self.contrast = float(np.percentile(g, 95) - np.percentile(g, 5))
+
+    def best_piece(self, p0, p1, n_samples: int, piece: int) -> float:
+        """Like support(), but for the best run of `piece` neighbouring samples:
+        how strong is the strongest short piece of edge along p0-p1?"""
+        s = self.scale
+        x0, y0, x1, y1 = p0[0] * s, p0[1] * s, p1[0] * s, p1[1] * s
+        dx, dy = x1 - x0, y1 - y0
+        length = math.hypot(dx, dy)
+        if length < 4:
+            return 0.0
+        nx, ny = -dy / length, dx / length
+        t = np.linspace(0.0, 1.0, n_samples)
+        xs, ys = x0 + t * dx, y0 + t * dy
+        inside = (xs >= 2) & (xs < self.w - 2) & (ys >= 2) & (ys < self.h - 2)
+        best = np.zeros(n_samples, np.float32)
+        for off in (-1.0, 0.0, 1.0):
+            xi = np.clip(np.round(xs + off * nx).astype(int), 0, self.w - 1)
+            yi = np.clip(np.round(ys + off * ny).astype(int), 0, self.h - 1)
+            g = self.gx[yi, xi] * nx + self.gy[yi, xi] * ny
+            best = np.where(np.abs(g) > np.abs(best), g, best)
+        strong = (np.abs(best) > self.thr) & inside
+        k = np.ones(piece, np.float32) / piece
+        pos = np.convolve((strong & (best > 0)).astype(np.float32), k, mode="valid")
+        neg = np.convolve((strong & (best < 0)).astype(np.float32), k, mode="valid")
+        return float(max(pos.max(initial=0.0), neg.max(initial=0.0)))
 
     def support(self, p0, p1, n_samples: int = 40) -> Tuple[float, int]:
         """Share of points along the image segment p0-p1 (full-size pixels)
@@ -93,8 +122,11 @@ class _Gradients:
 
 
 def classify_exit(frame: Optional[np.ndarray], ground: GroundModel, range_m: float,
-                  sensor_height_m: float, top_edge_rad: float) -> ExitVerdict:
-    """ground must already have the current pose (pipeline.step sets it)."""
+                  sensor_height_m: float, top_edge_rad: float,
+                  trace: Optional[list] = None) -> ExitVerdict:
+    """ground must already have the current pose (pipeline.step sets it).
+    trace, if given, receives (kind, where, (u0, v0), (u1, v1), strength) for
+    every line checked (tools/exit_check_photo.py draws them)."""
     if frame is None:
         return ExitVerdict(False, reason="no picture")
     grads = _Gradients(frame)
@@ -127,14 +159,21 @@ def classify_exit(frame: Optional[np.ndarray], ground: GroundModel, range_m: flo
     for i, (kind, where) in enumerate(kinds):
         if not (ok[2 * i] and ok[2 * i + 1]):
             continue
-        sup, _ = grads.support((u[2 * i], v[2 * i]), (u[2 * i + 1], v[2 * i + 1]))
-        if kind == "post" and sup > best_post[0]:
-            best_post = (sup, where)
-        elif kind == "awning":
+        p0, p1 = (u[2 * i], v[2 * i]), (u[2 * i + 1], v[2 * i + 1])
+        if kind == "post":
+            sup, _ = grads.support(p0, p1)
+            if sup > best_post[0]:
+                best_post = (sup, where)
+        else:
+            n = 60
+            piece = max(3, int(round(n * PIECE_M / (2 * PATH_HALF_M))))
+            sup = grads.best_piece(p0, p1, n, piece)
             aw = max(aw, sup)
+        if trace is not None:
+            trace.append((kind, where, (float(p0[0]), float(p0[1])), (float(p1[0]), float(p1[1])), sup))
     out.post_support, out.post_where = best_post
     out.awning_support = aw
     out.side = out.post_support >= POST_SUPPORT and aw < AWNING_SUPPORT
     out.reason = ("post beside the path" if out.side else
-                  "awning edge seen" if aw >= AWNING_SUPPORT else "no clear post")
+                  "overhead edge seen" if aw >= AWNING_SUPPORT else "no clear post")
     return out
