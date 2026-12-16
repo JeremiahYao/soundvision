@@ -108,7 +108,7 @@ class Scenario:
     steps_at: Optional[float] = None
     tiles_at: Optional[float] = None         # flat lines every 0.3 m (paving), must NOT be "steps"
     dark: bool = False
-    pitch_deg: float = 10.0
+    pitch_deg: float = 16.0                  # camera tilt (the casing: 16 deg)
     bounce_deg: float = 1.5                  # chest bounce while walking
     events: List[Tuple[float, Callable[["SimWorld"], None]]] = field(default_factory=list)
     expect: List[str] = field(default_factory=list)       # phrases that must be heard

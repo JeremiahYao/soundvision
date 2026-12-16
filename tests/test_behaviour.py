@@ -137,6 +137,42 @@ def test_tilt_monitor():
     assert not st.pose_ok and any(e.fragments == ["adjust device"] for e in st.events)
 
 
+def _adjust_said(pitch_of_t, seconds=30.0, dt=1 / 15):
+    cfg = Config()
+    m = Monitors(cfg.monitors, cfg.mount, 0.0, read_hw=False)
+    t, said = 0.0, False
+    while t < seconds:
+        st = m.update(t, None, Pose(pitch_of_t(t), 0.0, from_imu=True, timestamp=t))
+        said |= any(e.fragments == ["adjust device"] for e in st.events)
+        t += dt
+    return said
+
+
+@pytest.mark.parametrize("bounce_deg", [1.5, 3.0, 5.0])
+def test_walking_at_the_casing_tilt_never_says_adjust_device(bounce_deg):
+    from soundvision.sim import Scenario, SimWorld
+    cfg = Config()
+    cam = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
+    sc = Scenario("walk", "", duration=30.0, user_speed=1.2, pitch_deg=16.0, bounce_deg=bounce_deg)
+    world = SimWorld(sc, cfg, cam)
+
+    def pitch(t):
+        world.t = t
+        return world.pose().pitch_rad          # chest bounce plus tilt-sensor noise
+    assert not _adjust_said(pitch)
+
+
+@pytest.mark.parametrize("deg", [5.0, 25.0])
+def test_steady_wrong_tilt_says_adjust_device(deg):
+    assert _adjust_said(lambda t: math.radians(deg), seconds=5.0)
+
+
+def test_adjust_device_limits_fit_the_casing():
+    m = Config().mount
+    assert m.pitch_min_deg < 15.0 and m.pitch_max_deg > 17.0
+    assert 9.0 <= m.pitch_min_deg <= 11.0 and 21.0 <= m.pitch_max_deg <= 23.0
+
+
 # --- traffic light colour ----------------------------------------------------------
 
 def _light(bgr, where="top"):
@@ -290,7 +326,7 @@ def test_ultrasonic_obstacle_is_held_after_it_leaves_the_beam():
     assert len(held) == 1
     o = held[0]
     assert o.forward_m == pytest.approx(1.0 - 0.8 * 0.3 - 0.8 * 0.1, abs=0.12)
-    assert o.closing_mps == pytest.approx(0.8, abs=0.1) and o.ttc_s < 1.5
+    assert o.held and o.closing_mps == pytest.approx(0.8, abs=0.1) and o.ttc_s < 1.5
     # it gets "stop" before the user reaches it
     eng = AlertEngine(Config())
     texts = []

@@ -68,9 +68,12 @@ class MountConfig:
     # Camera pitch/roll minus IMU pitch/roll. Set with tools/check_hardware.py imu.
     imu_pitch_offset_deg: float = 0.0
     imu_roll_offset_deg: float = 0.0
-    # Outside these limits the device says "adjust device".
-    pitch_min_deg: float = -10.0
-    pitch_max_deg: float = 35.0
+    # Outside these limits for monitors.adjust_hold_s (3 s) the device says
+    # "adjust device". The casing holds the camera at 15-17 deg; 10-22 deg leaves
+    # room for chest bounce and leaning while walking but catches a harness
+    # that has slipped far enough to shorten or lengthen the distances.
+    pitch_min_deg: float = 10.0
+    pitch_max_deg: float = 22.0
     roll_max_deg: float = 25.0
 
 

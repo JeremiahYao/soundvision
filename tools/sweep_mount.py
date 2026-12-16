@@ -62,6 +62,8 @@ def make_cfg(height: float, pitch: float, depth: str = "geometry", us_tilt: floa
     cfg.ultrasonic.half_beam_deg = 30.0          # A02YYUW datasheet: 60 deg sensing angle
     cfg.radar.mount_height_m = round(RADAR_RATIO * cfg.mount.user_height_m, 2)
     cfg.system.log_alerts = False
+    # tilts outside the casing's range are swept on purpose: no "adjust device"
+    cfg.mount.pitch_min_deg, cfg.mount.pitch_max_deg = -90.0, 90.0
     return cfg
 
 
@@ -130,8 +132,8 @@ def run_one(args):
             if ob.source in ("camera", "depth"):
                 cam = True
                 err = ob.forward_m - true_d
-            elif ob.source == "ultrasonic":
-                us = True
+            elif ob.source == "ultrasonic" and not ob.held:
+                us = True          # a real reading, not one held after it left the beam
         # The scene merges a camera/depth obstacle with the ultrasonic reading of
         # the same thing, so also look at what the camera and depth check saw.
         dc = res.depth.corridor if res.depth is not None and res.depth.valid else None
