@@ -22,7 +22,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -631,7 +631,8 @@ class App:
         except Exception as exc:
             messagebox.showerror("Check the settings", str(exc))
             return
-        path = str(self.base_config) if self.base_config else None
+        # build() starts from the config.yaml the user loaded (self.base_config)
+        # and adds the form's settings, so every scenario runs with those.
 
         def run():
             names = list(self.code.sim.scenarios())
