@@ -69,7 +69,13 @@ class FakeUltrasonicStream(_Stream):
 
     def __init__(self, sensor: Ultrasonic, **kw):
         super().__init__(**kw)
+        self.sensor = sensor
         self.feed = sensor._on_bytes
+
+    def feed_at(self, t: float) -> None:
+        """Send the reading for time t, stamped t (tests, no waiting)."""
+        for mm in self.sensor.parser.feed(self.bytes_at(t)):
+            self.sensor.push(mm / 1000.0, t=t)
 
     def bytes_at(self, t: float) -> bytes:
         d = walk_out_and_back(t, 20.0, 0.4, 4.0) + self.rng.uniform(-0.01, 0.01)
@@ -83,6 +89,7 @@ class FakeRadarStream(_Stream):
 
     def __init__(self, radar: Radar, period_s: float = 30.0, range_m: float = 7.0, **kw):
         super().__init__(**kw)
+        self.radar = radar
         self.feed = radar._on_bytes
         self.period_s = period_s
         self.range_m = range_m
@@ -105,6 +112,11 @@ class FakeRadarStream(_Stream):
 
     def bytes_at(self, t: float) -> bytes:
         return encode_frame(self.targets_at(t))
+
+    def feed_at(self, t: float) -> None:
+        """Send the report for time t, stamped t (tests, no waiting)."""
+        for targets in self.radar.parser.feed(self.bytes_at(t)):
+            self.radar.push(targets, t=t)
 
 
 class FakeImu:
@@ -166,3 +178,28 @@ class SizeLimitedLightDetector:
 
     def close(self) -> None:
         pass
+
+
+def write_sim_video(path: str, scenario: str = "approach_person", seconds: float = 3.0,
+                    fps: float = 10.0, light_zoom_light: bool = False) -> str:
+    """A short upright video of a simulator scenario, for laptop runs of the
+    camera checks (check_hardware.py ... --video FILE) and their tests."""
+    import copy
+
+    import cv2
+
+    from .config import load_config
+    from .geometry import CameraModel
+    from .sim import SimWorld, scenarios
+
+    cfg = load_config(None)
+    cam = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
+    sc = copy.deepcopy(scenarios()[scenario])
+    sc.pitch_deg = cfg.mount.nominal_pitch_deg
+    world = SimWorld(sc, cfg, cam)
+    out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), fps, (cam.width, cam.height))
+    for _ in range(int(seconds * fps)):
+        world.step(1.0 / fps)
+        out.write(world.render(world.pose()))
+    out.release()
+    return str(path)
