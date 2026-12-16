@@ -108,6 +108,9 @@ class Scenario:
     zebra_at: Optional[float] = None         # forward distance of the first stripe at t=0
     steps_at: Optional[float] = None
     tiles_at: Optional[float] = None         # flat lines every 0.3 m (paving), must NOT be "steps"
+    # Long bright lines on the floor along the path (tactile paving strip
+    # edges, kerbs), at these distances left (-) or right (+) of the walking line.
+    path_lines: List[float] = field(default_factory=list)
     dark: bool = False
     pitch_deg: float = 16.0                  # camera tilt (the casing: 16 deg)
     bounce_deg: float = 1.5                  # chest bounce while walking
@@ -228,6 +231,8 @@ class SimWorld:
             for k in range(14):
                 f0 = start + k * 0.3
                 self._ground_quad(img, f0, f0 + 0.03, -1.2, 1.2, (45, 45, 45))
+        for lat in self.sc.path_lines:
+            self._ground_quad(img, 0.3, 20.0, lat - 0.02, lat + 0.02, (60, 200, 230))
         for o in sorted(self.sc.objects, key=lambda o: -o.forward):
             if not draw_objects:
                 break
@@ -587,6 +592,24 @@ def _side_post_scenarios() -> List["Scenario"]:
                           SimObject(None, 3.2, 0.0, width=1.1, height=0.1, bottom=2.05, colour=(120, 100, 80)),
                           _post(3.2, -0.5, height=2.05, width=0.1), _post(3.2, 0.5, height=2.05, width=0.1)],
                  expect=["obstacle ahead", "stop"]),
+        Scenario("awning_with_pillars", "A shop awning at forehead height (bottom 1.62 m) held up by "
+                 "pillars 0.7 m either side of the walking line: the pillars must not cancel the \"stop\".",
+                 duration=6.5, user_speed=0.8,
+                 objects=[SimObject(None, 4.5, 0.0, width=2.0, height=0.4, bottom=1.62, colour=(60, 110, 170)),
+                          _post(4.5, -0.7, height=1.62), _post(4.5, 0.7, height=1.62)],
+                 expect=["obstacle", "stop"]),
+        Scenario("sign_by_lamppost", "A narrow sign at forehead height with a lamp post 0.6 m to its right, "
+                 "both 4.5 m ahead: \"stop\".",
+                 duration=6.5, user_speed=0.8,
+                 objects=[SimObject(None, 4.5, 0.0, width=0.4, height=0.4, bottom=1.62, colour=(40, 90, 200)),
+                          _post(4.6, 0.6, height=4.0, width=0.12)],
+                 expect=["obstacle", "stop"]),
+        Scenario("awning_over_tactile_strip", "The forehead-height awning over a path with a yellow "
+                 "tactile strip (edges 0.3 m either side) and kerb lines 0.6 m out: floor lines must not "
+                 "look like posts. \"stop\".",
+                 duration=6.5, user_speed=0.8, path_lines=[-0.6, -0.3, 0.3, 0.6],
+                 objects=[SimObject(None, 4.5, 0.0, width=1.2, height=0.4, bottom=1.62, colour=(60, 110, 170))],
+                 expect=["obstacle", "stop"]),
         Scenario("awning_low", "An awning edge at head height (bottom 1.40 m): must get \"stop\".",
                  duration=6.5, user_speed=0.8,
                  objects=[SimObject(None, 4.5, 0.0, width=1.2, height=0.4, bottom=1.40, colour=(60, 110, 170))],
