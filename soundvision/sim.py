@@ -477,4 +477,63 @@ def scenarios() -> Dict[str, Scenario]:
                                     colour=(60, 110, 170))],
                  expect=["obstacle", "stop"]),
     ]
+    s += _side_post_scenarios()
     return {sc.name: sc for sc in s}
+
+
+POST_W = 0.15          # square linkway post / door frame, 15 cm across
+
+
+def _post(forward: float, lateral: float, height: float = 2.5, width: float = POST_W) -> "SimObject":
+    """A post standing on the floor. `lateral` is its centre; YOLO doesn't know posts."""
+    return SimObject(None, forward, lateral, width=width, height=height, colour=(140, 140, 135))
+
+
+def _linkway(walk_offset: float) -> List["SimObject"]:
+    """A Singapore-style covered linkway: 2.5 m roof, 2.2 m between the post rows
+    (centres), a post every 3 m on both sides. walk_offset: where the user walks,
+    measured from the middle toward the left row."""
+    half = 1.1
+    objs = [SimObject(None, float(d), 0.0, width=2.6, height=0.15, bottom=2.5, colour=(150, 150, 150))
+            for d in range(1, 16)]
+    for d in range(2, 16, 3):
+        objs.append(_post(float(d), -half + walk_offset))
+        objs.append(_post(float(d), half + walk_offset))
+    return objs
+
+
+def _side_post_scenarios() -> List["Scenario"]:
+    near = 0.3 + POST_W / 2        # post face 0.3 m from the walking line
+    out = [
+        Scenario("covered_linkway", "Walking along the middle of a covered linkway: 2.5 m roof, "
+                 "posts 1.1 m either side every 3 m. Posts beside the path are not obstacles.",
+                 duration=9.0, user_speed=1.0, objects=_linkway(0.0), forbid=["stop"]),
+        Scenario("covered_linkway_near_posts", "The same linkway, walking with the posts 0.3 m to "
+                 "the left (post face 0.3 m from the walking line). A warning is allowed, \"stop\" is not.",
+                 duration=9.0, user_speed=1.0, objects=_linkway(1.1 - near), forbid=["stop"]),
+        Scenario("doorway_frames", "Walking through the middle of a 0.9 m wide doorway: side frames "
+                 "(10 cm) and the frame top at 2.05 m. No \"stop\".",
+                 duration=5.0, user_speed=0.8,
+                 objects=[SimObject(None, 3.0, 0.0, width=1.1, height=0.1, bottom=2.05, colour=(120, 100, 80)),
+                          _post(3.0, -0.5, height=2.05, width=0.1), _post(3.0, 0.5, height=2.05, width=0.1)],
+                 forbid=["stop"]),
+        Scenario("awning_low", "An awning edge at head height (bottom 1.40 m): must get \"stop\".",
+                 duration=6.5, user_speed=0.8,
+                 objects=[SimObject(None, 4.5, 0.0, width=1.2, height=0.4, bottom=1.40, colour=(60, 110, 170))],
+                 expect=["obstacle", "stop"]),
+        Scenario("awning_high", "An awning edge just above a 1.70 m user's head (bottom 1.75 m): hair, a "
+                 "hat or a wrong height setting would hit it, so it must still get \"stop\".",
+                 duration=6.5, user_speed=0.8,
+                 objects=[SimObject(None, 4.5, 0.0, width=1.2, height=0.4, bottom=1.75, colour=(60, 110, 170))],
+                 expect=["obstacle", "stop"]),
+        Scenario("sign_narrow", "A narrow sign, 0.4 m wide, at forehead height (bottom 1.62 m): \"stop\".",
+                 duration=6.5, user_speed=0.8,
+                 objects=[SimObject(None, 4.5, 0.0, width=0.4, height=0.4, bottom=1.62, colour=(40, 90, 200))],
+                 expect=["obstacle", "stop"]),
+    ]
+    for lat in (0.5, 0.7, 0.9, 1.2):
+        out.append(Scenario(f"post_beside_{int(round(lat * 100)):03d}",
+                            f"A single post (centre) {lat:.1f} m to the right of the walking line. "
+                            "No \"stop\"" + (", and if possible no warning." if lat >= 0.8 else "."),
+                            duration=5.5, user_speed=1.0, objects=[_post(5.0, lat)], forbid=["stop"]))
+    return out
