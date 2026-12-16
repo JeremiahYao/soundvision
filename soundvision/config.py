@@ -138,6 +138,13 @@ class UltrasonicConfig:
     ground_echo_margin_m: float = 0.25
     # Readings older than this are treated as missing.
     stale_s: float = 0.5
+    # Something closing in that drops out of the beam (the top edge of the beam
+    # passes under a forehead-height awning at about 1 m) is kept this long,
+    # moved closer at the speed it was closing, so it still gets "stop".
+    # Only when it was closing at between hold_min_mps and hold_max_mps.
+    hold_s: float = 1.5
+    hold_min_mps: float = 0.3
+    hold_max_mps: float = 2.5
 
 
 @dataclass

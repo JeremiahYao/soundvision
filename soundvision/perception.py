@@ -14,7 +14,7 @@ from typing import List, Optional, Sequence, Tuple
 from .config import Config
 from .depth import DepthPipeline, DepthResult
 from .geometry import GroundModel
-from .tracker import Track
+from .tracker import Track, fit_slope
 from .types import SPOKEN_LABELS, TRAFFIC_LIGHT_ID, Obstacle, Pose, Scene
 
 log = logging.getLogger(__name__)
@@ -29,6 +29,10 @@ class SceneBuilder:
         self.ground = ground
         self.H, self.W = frame_size
         self._us_history: List[Tuple[float, float]] = []
+        # Last ultrasonic obstacle (time, metres, closing speed), kept for a short
+        # time after it leaves the beam: see ultrasonic_obstacles().
+        self._us_last: Optional[Tuple[float, float, float]] = None
+        self._depth_history: List[Tuple[float, float]] = []
 
     # -- camera objects ----------------------------------------------------
     def _track_position(self, tr: Track, depth: Optional[DepthResult],
@@ -110,17 +114,85 @@ class SceneBuilder:
 
     # -- ultrasonic ----------------------------------------------------------
     def ultrasonic_obstacle(self, metres: Optional[float], now: float) -> Optional[Obstacle]:
+        """The obstacle the ultrasonic sensor sees now, or None."""
         if metres is None:
             self._us_history = [p for p in self._us_history if now - p[0] < 0.3]
             return None
         self._us_history.append((now, metres))
         self._us_history = [p for p in self._us_history if now - p[0] <= 0.8]
-        from .tracker import fit_slope
         slope = fit_slope(self._us_history)
         closing = -slope if slope is not None else 0.0
         ttc = metres / closing if closing > 0.1 else float("inf")
         return Obstacle(source="ultrasonic", label="obstacle", forward_m=metres, lateral_m=0.0,
                         in_corridor=True, height_band="body", closing_mps=closing, ttc_s=ttc)
+
+    def ultrasonic_obstacles(self, metres: Optional[float], now: float,
+                             clear_to_m: Optional[float] = None) -> List[Obstacle]:
+        """The ultrasonic obstacle, plus one that has just left the beam.
+
+        The beam is a cone: walking toward something at forehead height (an
+        awning, a low sign), the top edge of the beam passes under it at about
+        1 m and the reading falls back to the ground echo, just before the
+        user walks into it. So an obstacle that was closing in when it was
+        lost is kept for up to ultrasonic.hold_s, moved closer at the speed it
+        was closing (for something standing still: the walking speed). Anything
+        the sensor reports closer than the ground echo (about 1.7 m) is low
+        enough to hit a 1.70 m user's head, so this errs on the side of a
+        warning or "stop" the user did not need, never silence: a post or pole
+        up to about 1 m beside the path leaves the beam sideways at the same
+        distance and is also held. With the depth model on (`clear_to_m`, how
+        far the depth map sees the corridor clear), a held obstacle is dropped
+        when the depth map sees nothing there."""
+        uc = self.cfg.ultrasonic
+        out: List[Obstacle] = []
+        us = self.ultrasonic_obstacle(metres, now)
+        coast = self._coasted(now)
+        if coast is not None and clear_to_m is not None and clear_to_m > coast.forward_m + 0.5:
+            coast, self._us_last = None, None
+        if us is not None:
+            out.append(us)
+            if coast is not None and us.forward_m > coast.forward_m + 0.5:
+                out.append(coast)          # something further away came into the beam
+            else:
+                speed = us.closing_mps if uc.hold_min_mps <= us.closing_mps <= uc.hold_max_mps else 0.0
+                if speed <= 0.0 and coast is not None:
+                    speed = coast.closing_mps      # keep the speed through a noisy reading
+                self._us_last = (now, us.forward_m, speed) if speed > 0.0 else None
+        elif coast is not None:
+            out.append(coast)
+        else:
+            self._us_last = None
+        return out
+
+    def _coasted(self, now: float) -> Optional[Obstacle]:
+        """The last closing ultrasonic obstacle, moved to where it should be now."""
+        if self._us_last is None:
+            return None
+        t0, d0, speed = self._us_last
+        dt = now - t0
+        d = d0 - speed * dt
+        if dt > self.cfg.ultrasonic.hold_s or d < 0.1:
+            self._us_last = None
+            return None
+        return Obstacle(source="ultrasonic", label="obstacle", forward_m=d, lateral_m=0.0,
+                        in_corridor=True, height_band="body", closing_mps=speed,
+                        ttc_s=d / speed)
+
+    # -- depth ---------------------------------------------------------------
+    def depth_closing(self, obs: Obstacle, now: float) -> None:
+        """Give the depth map's corridor obstacle a closing speed and time to
+        collision, so it can lead to "stop" like a camera or ultrasonic one.
+        A jump of more than MERGE_DISTANCE_M is taken as a different thing."""
+        hist = self._depth_history
+        if hist and (now - hist[-1][0] > 0.5 or abs(obs.forward_m - hist[-1][1]) > MERGE_DISTANCE_M):
+            hist.clear()
+        hist.append((now, obs.forward_m))
+        self._depth_history = hist = [p for p in hist if now - p[0] <= 0.8]
+        slope = fit_slope(hist)
+        closing = -slope if slope is not None else 0.0
+        if closing > 0.1:
+            obs.closing_mps = closing
+            obs.ttc_s = obs.forward_m / closing
 
     # -- everything together ----------------------------------------------------
     def build(self, now: float, pose: Pose, tracks: Sequence[Track],
@@ -128,11 +200,13 @@ class SceneBuilder:
               ultrasonic_m: Optional[float], ultrasonic_working: bool,
               radar_obstacles: Sequence[Obstacle]) -> Scene:
         obstacles = self.camera_obstacles(tracks, now, depth, depth_pipe)
+        depth_ok = depth is not None and depth.valid
 
-        us = self.ultrasonic_obstacle(ultrasonic_m, now)
-        if us is not None:
+        clear_to = depth.corridor_clear_to_m if depth_ok else None
+        for us in self.ultrasonic_obstacles(ultrasonic_m, now, clear_to):
+            coasting = us.forward_m != ultrasonic_m
             match = self._closest_corridor(obstacles, us.forward_m, max_lateral=0.6)
-            if match is None:
+            if match is None and not coasting:
                 # A camera object straight ahead whose distance is unreliable (feet out
                 # of view) or further than the echo is most likely the same thing.
                 ahead = [o for o in obstacles if o.in_corridor and not o.behind
@@ -147,8 +221,8 @@ class SceneBuilder:
             else:
                 obstacles.append(us)
 
-        depth_ok = depth is not None and depth.valid
         if depth_ok and depth.corridor is not None:
+            self.depth_closing(depth.corridor, now)
             if self._closest_corridor(obstacles, depth.corridor.forward_m) is None:
                 obstacles.append(depth.corridor)
 

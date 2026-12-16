@@ -469,5 +469,11 @@ def scenarios() -> Dict[str, Scenario]:
                  objects=[SimObject(None, float(d), 0.0, width=3.0, height=0.15, bottom=2.5,
                                     colour=(150, 150, 150)) for d in range(1, 9)],
                  forbid=["obstacle", "stop"]),
+        Scenario("awning", "A low awning edge at forehead height (bottom 1.62 m) that YOLO does "
+                 "not recognise: the user (1.70 m) walks into it, so it must get \"stop\".",
+                 duration=6.5, user_speed=0.8,
+                 objects=[SimObject(None, 4.5, 0.0, width=1.2, height=0.4, bottom=1.62,
+                                    colour=(60, 110, 170))],
+                 expect=["obstacle", "stop"]),
     ]
     return {sc.name: sc for sc in s}
