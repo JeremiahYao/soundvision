@@ -130,15 +130,17 @@ class Pipeline:
             except Exception as exc:
                 log.warning("depth failed: %s", exc)
 
-        us_m, us_ok = None, False
+        us_m, us_ok, us_t = None, False, None
         if self.ultrasonic is not None:
+            us_t = self.ultrasonic.reading_time()
             us_ok = self.ultrasonic.is_working(now)
             us_angle = pose.pitch_rad
             us_m = self.ultrasonic.obstacle_distance(now, us_angle, self.cfg.mount.camera_height_m)
         radar_obs = self.radar.obstacles(now) if self.radar is not None else []
 
         self.builder.frame = frame
-        scene = self.builder.build(now, pose, tracks, depth_res, self.depth, us_m, us_ok, radar_obs)
+        scene = self.builder.build(now, pose, tracks, depth_res, self.depth, us_m, us_ok, radar_obs,
+                                   ultrasonic_t=us_t)
 
         events = []
         if frame is not None:

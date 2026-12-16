@@ -206,7 +206,7 @@ python -m soundvision --sim all
 python -m soundvision --sim bicycle_fast --show
 python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
 python -m soundvision --video walk.mp4     # a recorded walk
-python -m pytest                           # 174 tests (the 3 simulator app tests need Tk and a screen)
+python -m pytest                           # 250 tests (the 3 simulator app tests need Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
@@ -256,7 +256,7 @@ What it does:
 * **Code folder:** the app runs whatever SoundVision code is in the folder you
   pick. Edit the code, press **Reload code**, press **Play**, and you hear the
   change straight away. No restart.
-* **Scene:** pick one of the 29 scenarios and change it: walking speed, how far
+* **Scene:** pick one of the 37 scenarios and change it: walking speed, how far
   away the object starts, how fast it comes at you, how far to the side.
 * **Hardware tabs:** camera resolution and lens, camera height and tilt, chest
   bounce, ultrasonic beam and range, radar range and noise, Pi frame rate and
@@ -312,11 +312,29 @@ tune after user testing:
   (`corridor.stop_half_width_m`: half the shoulders plus 5 cm) gets a warning
   at most. An ultrasonic echo has no direction, so it always counts as straight
   ahead.
+* **When "stop" comes.** The rule (`alerts.urgent_*`): time to contact under
+  1.5 s, and either closing at 1.8 m/s or more, or 0.8 m away or less. For
+  something standing still that the user walks toward at 0.6-1.4 m/s, that
+  means at 0.8 m: 1.3 s before contact at 0.6 m/s, 1.0 s at 0.8 m/s, 0.57 s
+  at 1.4 m/s. (It is not 1.2 m at 0.8 m/s: the 0.8 m limit applies too.) A
+  person or bicycle the camera tracks in the path gets "stop" earlier as it
+  closes faster (`alerts.urgent_blend_from_mps`): a person walking toward a
+  walking user (1.8 m/s together) at about 2.3-2.5 m. In the simulator (5
+  runs each at 0.6, 0.8, 1.0 and 1.4 m/s, both depth modes), every awning,
+  sign, branch, pole and glass door gets "stop" no later than one processed
+  frame after the 0.8 m point (at 0.67-1.02 m), with one exception below.
 * **Forehead-height obstacles** (an awning, a low sign, a branch). The top
   edge of the ultrasonic beam passes under them about 1 m before the user
   reaches them. So something that was coming closer when it left the beam is
   kept for up to 1.5 s (`ultrasonic.hold_s`), moving closer at the walking
   speed (at least 0.8 m/s, `ultrasonic.hold_min_walk_mps`), and gets "stop".
+  The echo counts as lost at once when the reading becomes the ground echo,
+  when readings stop coming for 0.3 s (`ultrasonic.lost_after_s`; some
+  sensors send nothing when no echo comes back), or when a new echo is
+  clearly further away than the tracked one should be by now
+  (`ultrasonic.exit_jump_m`): a lamp post beside a sign, or the trunk of a
+  tree whose branch crosses the path, still echoes after the sign or branch
+  has left the beam. Each reading is used once, with its own time.
   The sensor can't tell whether it left the beam upward or sideways, so the
   camera decides (`ultrasonic.exit_check`): if the picture shows a post
   standing where it would leave the side of the beam, and no edge where an
@@ -327,6 +345,11 @@ tune after user testing:
   on the real device an awning with a faint edge next to a post or door
   frame could lose its "stop", and a post in front of a busy background could
   still get one. Test both (docs/first-pi-test.md).
+* **An awning just above head height (1.75 m) in `geometry` mode** gets
+  "stop" only when walking slowly (0.6-0.8 m/s). It is nearer than the ground
+  echo for only about 0.2 m of walking, so at 1 m/s and faster the sensor
+  gets at most one usable reading of it. `hailo` mode gets it at every speed
+  (at 0.86-1.02 m).
 * **Posts and door frames beside the path.** In the simulator (5 runs, both
   depth modes): posts 0.9 m or more beside the walking line (centre to
   centre) and the posts of a covered linkway walked along the middle get no
@@ -336,9 +359,6 @@ tune after user testing:
   is within about 10 cm of the shoulder still gets "stop", from the echo
   while it is in the beam: the software can't tell it from a glass door
   in its frame (scenario glass_door_framed), which must get "stop".
-* **A sign right next to a lamp post** gets "stop" later (about 0.5 m away
-  instead of 0.7 m): the lamp post keeps echoing after the sign has left the
-  beam (scenario sign_by_lamppost).
 * **1 GB of RAM is untested.** To save memory, the voice unloads after 60 s
   unused (saved phrases such as "stop" still play; a new phrase reloads it,
   about a second's delay), and `install.sh` turns on compressed memory (zram).

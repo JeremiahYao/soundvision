@@ -149,8 +149,17 @@ class UltrasonicConfig:
     half_beam_deg: float = 30.0
     # Readings this close to the expected ground echo are ignored.
     ground_echo_margin_m: float = 0.25
-    # Readings older than this are treated as missing.
+    # Readings older than this are treated as missing (sensor not working).
     stale_s: float = 0.5
+    # No new reading for this long means no echo came back: something that
+    # was closing in has left the beam, so the hold starts (some sensors send
+    # nothing instead of the ground echo). About 3 missed readings.
+    lost_after_s: float = 0.3
+    # A new echo this much further away than the tracked one should be by now
+    # (at its closing speed) means the nearer thing has left the beam while
+    # something further on (a lamp post beside a sign) still echoes. Readings
+    # vary by about +-3 cm (accuracy and chest bob).
+    exit_jump_m: float = 0.10
     # Something closing in that drops out of the beam (the top edge of the beam
     # passes under a forehead-height awning at about 1 m) is kept this long,
     # moved closer at the speed it was closing, so it still gets "stop".
@@ -242,6 +251,12 @@ class AlertConfig:
     # ...and the object is closing faster than walking pace, or is this close.
     urgent_moving_mps: float = 1.8
     urgent_distance_m: float = 0.8
+    # For something the camera tracks in the path (a person, a bicycle) closing
+    # faster than this, the "this close" distance grows smoothly from
+    # urgent_distance_m to closing x urgent_ttc_s at urgent_moving_mps, so a
+    # person walking toward the user doesn't wait until 0.8 m (alerts.py,
+    # urgent_distance).
+    urgent_blend_from_mps: float = 1.0
     # Warning beeps for corridor obstacles closer than this.
     warn_distance_m: float = 3.0
     quiet_warn_distance_m: float = 1.5

@@ -83,6 +83,11 @@ class Ultrasonic:
             return None
         return m
 
+    def reading_time(self) -> Optional[float]:
+        """When the newest reading arrived (clock time), or None."""
+        with self._lock:
+            return self._history[-1][0] if self._history else None
+
     def history(self) -> List[tuple]:
         with self._lock:
             return list(self._history)
