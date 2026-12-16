@@ -59,6 +59,10 @@ def check_camera(seconds: float = 3.0) -> bool:
         import cv2
         cv2.imwrite("camera_test.jpg", frame)
         ok("saved camera_test.jpg (delete it afterwards)")
+        if cfg.camera.rotate_deg % 360 in (90, 270):
+            other = 270 if cfg.camera.rotate_deg % 360 == 90 else 90
+            print(f"  Open it: the sky must be at the top. If it's upside down, set\n"
+                  f"  camera: rotate_deg: {other} in config.yaml.")
     except Exception:
         pass
     return True

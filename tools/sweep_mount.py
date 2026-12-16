@@ -1,9 +1,13 @@
 """Find the best mounting angles for the casing by sweeping them in the simulator.
 
-    python tools/sweep_mount.py camera        # camera tilt x lens height (about 15 min)
+    python tools/sweep_mount.py camera        # camera tilt x lens height (about 20 min)
     python tools/sweep_mount.py ultrasonic    # ultrasonic tilt relative to the camera
     python tools/sweep_mount.py radar         # rear radar tilt and height
     python tools/sweep_mount.py camera --quick
+    python tools/sweep_mount.py camera --camera imx219-120   # the old camera
+    python tools/sweep_mount.py ultrasonic --camera-tilt 17
+
+--camera picks the camera model (default: Camera Module 3 Wide, portrait).
 
 Camera: for each tilt (degrees below horizontal when worn upright) and lens
 height, runs every simulator scenario, extra head-height and waist-height
@@ -12,7 +16,7 @@ bench, and the view geometry: how close the ground is seen, how close a
 head-height obstacle is seen, and whether a far traffic light stays in frame.
 The ultrasonic is held level during the camera sweep so it doesn't mix in.
 
-Results are printed and written to sweep_results/<which>.json.
+Results are printed and written to sweep_results/<which>_<camera>.json.
 """
 from __future__ import annotations
 
@@ -43,7 +47,7 @@ RADAR_RATIO = 0.80
 # pinhole model). CM3 Wide: 102 x 67 deg view, read 16:9 and scaled to 640 x 360.
 CAMERAS = {"imx219-120": (640, 480, 120.0), "cm3-wide": (640, 360, 107.0),
            "cm3-wide-portrait": (360, 640, 107.0)}
-CAMERA = "imx219-120"
+CAMERA = "cm3-wide-portrait"
 
 
 def make_cfg(height: float, pitch: float, depth: str = "geometry", us_tilt: float = None):
@@ -187,10 +191,10 @@ def view_geometry(height: float, pitch: float) -> dict:
                 rows_for_ground_2_to_5m=round(rows_2_5, 0), horizon_row=round(cam.cy - cam.fy * math.tan(math.radians(pitch)), 0))
 
 
-def camera_sweep(quick: bool = False, heights=None, tag: str = "camera") -> list:
+def camera_sweep(quick: bool = False, heights=None, tag: str = "camera", tilts=None) -> list:
     from soundvision import simscenes
 
-    pitches = [0, 5, 10, 15, 20, 25, 30]
+    pitches = tilts or [0, 5, 10, 15, 20, 25, 30]
     heights = heights or ([1.15, 1.25, 1.35, 1.45] if not quick else [1.30])
     seeds = [1, 2] if not quick else [1]
     names = list(scenarios().keys())
@@ -243,14 +247,14 @@ def camera_sweep(quick: bool = False, heights=None, tag: str = "camera") -> list
     return table
 
 
-def ultrasonic_sweep(quick: bool = False, camera_pitch: float = 12.0, height: float = 1.30) -> list:
+def ultrasonic_sweep(quick: bool = False, camera_pitch: float = 17.0, height: float = 1.30) -> list:
     """Ultrasonic beam angle, with the depth model off (it is then the only sensor
     for things YOLO doesn't know). Angles are of the beam's centre line: + = below
     horizontal, - = above. Relative to the camera: beam angle - camera tilt."""
     axes = [-20, -15, -10, -5, 0, 5, 10, 15] if not quick else [-10, 0, 10]
     seeds = [1, 2] if not quick else [1]
     probes = ["probe_overhang", "probe_bin", "probe_pole", "probe_glass"]
-    jobs = [(n, height, camera_pitch, "geometry", s, a - camera_pitch)
+    jobs = [(n, height, camera_pitch, "geometry", s, a - camera_pitch, CAMERA)
             for a in axes for n in probes + ["glass_door"] for s in seeds]
     print(f"{len(jobs)} runs...", flush=True)
     with Pool() as pool:
@@ -276,7 +280,7 @@ def ultrasonic_sweep(quick: bool = False, camera_pitch: float = 12.0, height: fl
         table.append(row)
         print(json.dumps(row), flush=True)
     OUT.mkdir(exist_ok=True)
-    (OUT / "ultrasonic.json").write_text(json.dumps({"rows": table, "runs": runs}, indent=1, default=str))
+    (OUT / f"ultrasonic_{CAMERA}_{camera_pitch:g}.json").write_text(json.dumps({"rows": table, "runs": runs}, indent=1, default=str))
     return table
 
 
@@ -358,19 +362,26 @@ def radar_sweep(quick: bool = False) -> list:
 
 
 def main() -> None:
+    global CAMERA
     ap = argparse.ArgumentParser()
     ap.add_argument("which", choices=["camera", "ultrasonic", "radar"])
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--heights", default="", help="lens heights in metres, e.g. 1.15,1.25")
-    ap.add_argument("--camera", default="imx219-120", choices=sorted(CAMERAS))
+    ap.add_argument("--tilts", default="", help="camera tilts in degrees, e.g. 10,15,20")
+    ap.add_argument("--camera", default=CAMERA, choices=sorted(CAMERAS))
+    ap.add_argument("--camera-tilt", type=float, default=None,
+                    help="ultrasonic sweep: camera tilt (default: config nominal_pitch_deg)")
     a = ap.parse_args()
-    global CAMERA
     CAMERA = a.camera
     if a.which == "camera":
         hs = [float(x) for x in a.heights.split(",") if x]
-        camera_sweep(a.quick, hs or None, "camera" + ("_" + a.heights.replace(",", "_") if hs else ""))
+        ts = [float(x) for x in a.tilts.split(",") if x]
+        tag = (f"camera_{CAMERA}" + ("_h" + a.heights.replace(",", "_") if hs else "")
+               + ("_t" + a.tilts.replace(",", "_") if ts else ""))
+        camera_sweep(a.quick, hs or None, tag, ts or None)
     elif a.which == "ultrasonic":
-        ultrasonic_sweep(a.quick)
+        tilt = a.camera_tilt if a.camera_tilt is not None else load_config(None).mount.nominal_pitch_deg
+        ultrasonic_sweep(a.quick, camera_pitch=tilt)
     else:
         radar_sweep(a.quick)
 

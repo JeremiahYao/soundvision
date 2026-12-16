@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import logging
 import math
 import signal
@@ -212,9 +213,11 @@ def run_scenario(name: str, cfg: Optional[Config] = None, fps: Optional[float] =
     from .sim import SimSpecs, scenarios
     from .simsession import SimSession
 
-    sc = scenarios()[name]
+    cfg = cfg or load_config(None)
+    sc = copy.deepcopy(scenarios()[name])
+    sc.pitch_deg = cfg.mount.nominal_pitch_deg     # worn at the casing's tilt
     if fps:
-        specs = specs or SimSpecs.from_config(cfg or load_config(None))
+        specs = specs or SimSpecs.from_config(cfg)
         specs.process_fps = fps
     session = SimSession(sc, cfg, specs=specs, seed=seed, audio=audio, echo=echo)
     if echo:

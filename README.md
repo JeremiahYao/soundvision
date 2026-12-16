@@ -83,7 +83,7 @@ stacking header). Pin numbers are the physical pins; GPIO numbers are BCM.
 
 | Part | Part pin | Pi pin |
 |---|---|---|
-| Camera (Waveshare Pi5-IMX219-120) | ribbon cable | CAM/DISP 0 connector |
+| Camera Module 3 Wide, on its side (portrait) | Pi 5 camera cable (22-pin end at the Pi) | CAM/DISP 0 connector |
 | AI HAT+ | PCIe ribbon + stacking header | PCIe connector, all 40 pins |
 | Ultrasonic A02YYUW | VCC | 3.3 V (pin 1) |
 | | GND | GND (pin 6) |
@@ -134,10 +134,13 @@ Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
      * If either goes the wrong way, change `imu.axes` (e.g. `"x,-y,-z"`).
      * Then wear it, stand straight, and set `mount.imu_pitch_offset_deg` so the
        reading matches the camera's real tilt.
+   * Run `tools/check_hardware.py camera` and open `camera_test.jpg`: the sky
+     must be at the top. If it's upside down, set `camera.rotate_deg: 270`.
    * The casing sets the angles (see `tools/sweep_mount.py` for how they
-     were chosen): camera **12 deg below horizontal** when standing straight
-     (adjust the front plate until `check_hardware.py imu` reads about 12),
-     ultrasonic beam **17 deg above the camera** (5 deg above horizontal), and
+     were chosen): camera on its side, **16 deg below horizontal** when standing
+     straight (adjust the harness mount until `check_hardware.py imu` reads
+     16, within 1 deg: 15-17 deg works for every body height tested),
+     ultrasonic beam **21 deg above the camera** (5 deg above horizontal), and
      the rear radar pod **just below the base of the neck, aimed 5 deg up**.
      Aimed level, the ultrasonic's 60 deg beam meets the ground at about 2.6 m;
      aimed 5 deg up, at about 3.1 m, so it can warn about glass and poles from
@@ -154,7 +157,9 @@ Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
   Point `detector.hef_path` at it.
 * **Depth model** (only for `depth.mode: hailo`): download `scdepthv3` for
   HAILO8L from the Hailo Model Zoo and save it as `models/scdepthv3.hef`.
-  `check_hardware.py hailo` shows its speed.
+  `check_hardware.py hailo` shows its speed. Its input is landscape, so the
+  portrait picture is padded rather than squeezed and the depth map is about
+  144 x 256.
 * A HEF has to match the installed HailoRT version. If `check_hardware.py hailo`
   reports a version error, download the HEF from the Model Zoo release that
   matches `hailortcli --version`.
@@ -202,7 +207,8 @@ In the debug window: `w` = what's ahead, `b` = battery, `m` = quiet mode, `q` = 
 `--sim` runs the real pipeline code in a simulated world built from the real
 hardware specs (`SimSpecs` in `soundvision/sim.py`, plus `config.yaml`):
 
-* **Camera:** 640×480, 120° lens, at your camera height and tilt.
+* **Camera:** Camera Module 3 Wide on its side: a 360×640 picture, 67° across and
+  102° top to bottom, at your camera height and tilt.
 * **Chest movement:** chest bounce while walking, and tilt-sensor noise.
 * **Detector:** misses small, far objects more often, boxes jitter, and results
   arrive one frame late (like the Pi at 15 fps).
@@ -301,7 +307,7 @@ tune after user testing:
   bottom). On 1,484 real traffic light crops it reads 90% correctly and says
   "unclear" for the rest; it never named a wrong colour.
 * **Far-away traffic lights:** across a 15-20 m road a pedestrian signal is
-  only about 4 x 8 pixels at 640 x 480 through the 120 degree lens, too small for
+  only about 5 x 9 pixels in the 360 x 640 picture, too small for
   YOLO. `modules.light_zoom: true` adds a second, enlarged look above the
   horizon every few frames. It is off until it has been tried on the Pi:
   check the frame rate, and whether far lights are then announced.

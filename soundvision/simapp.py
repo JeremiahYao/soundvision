@@ -5,7 +5,8 @@
 * Code folder: which copy of the SoundVision code to run. Drop new code into
   that folder and press "Reload code"; no restart needed.
 * Hardware tabs: camera, sensors, processing speed and alert settings.
-  Defaults are the v1 build (Pi 5 + AI HAT+, IMX219 120 deg, A02YYUW, LD2450).
+  Defaults are the v1 build (Pi 5 + AI HAT+, Camera Module 3 Wide in portrait,
+  A02YYUW, LD2450).
 * Scene: pick a scenario and change the walking speed, where the object starts,
   how fast it moves.
 * Play runs it live with sound. "Run all scenarios" checks every scenario with
@@ -35,7 +36,7 @@ PIPER_VOICE = ("https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_U
 
 # (tab, section, label, key, kind, choices)
 FIELDS = [
-    ("Camera", "Lens", "Resolution", "camera.resolution", "choice", ["640x480", "800x600", "1280x960"]),
+    ("Camera", "Lens", "Picture (wide x tall)", "camera.resolution", "choice", ["360x640", "640x360", "720x1280"]),
     ("Camera", "Lens", "Lens diagonal view (deg)", "camera.diag_fov_deg", "float", None),
     ("Camera", "Mount", "Camera height (m)", "mount.camera_height_m", "float", None),
     ("Camera", "Mount", "Tilt down (deg)", "mount.nominal_pitch_deg", "float", None),

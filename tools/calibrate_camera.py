@@ -8,7 +8,7 @@
    the picture too. Press SPACE to keep a view (about 15-20), then Q to finish.
 
 The result goes to calibration/camera.yaml, which SoundVision loads at start-up
-so distances are right even near the edges of the 120 degree lens.
+so distances are right even near the edges of the wide lens.
 Run it on the Pi with a screen attached, or over VNC.
 """
 from __future__ import annotations

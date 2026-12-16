@@ -26,11 +26,27 @@ class CameraConfig:
     # "picamera" (ribbon-cable camera on the Pi), "opencv:0" (USB webcam / laptop),
     # a video file path, or "sim" (synthetic frames from the simulator).
     source: str = "picamera"
-    width: int = 640
-    height: int = 480
+    # Size of the picture the pipeline works on, after it is turned upright.
+    # Camera Module 3 Wide: read at 640 x 360 (16:9, the whole sensor) and
+    # mounted on its side in the casing, so the picture is 360 wide x 640 tall.
+    width: int = 360
+    height: int = 640
     fps: int = 30
-    # Diagonal field of view of the lens. Waveshare Pi5-IMX219-120 = 120 degrees.
-    diag_fov_deg: float = 120.0
+    # Diagonal field of view of a plain (pinhole) lens that matches the
+    # Camera Module 3 Wide's 102 x 67 deg view. Its "120 deg" spec includes the
+    # stretched corners; tools/calibrate_camera.py measures the real lens.
+    diag_fov_deg: float = 107.0
+    # The camera board sits on its side (portrait), so the view is tall: it sees
+    # the ground near your feet and head-height obstacles at the same time.
+    # Frames are turned upright in software: 90 = clockwise, 270 = anticlockwise,
+    # 0 = landscape. If the picture is upside down (tools/check_hardware.py
+    # camera saves one), swap 90 and 270.
+    rotate_deg: int = 90
+    # Fixed focus, in dioptres (1 / distance in metres). 1.0 = focused at 1 m,
+    # which keeps everything from about 0.4 m to far away sharp on the wide lens
+    # and stops autofocus hunting while you walk. -1 = autofocus. Ignored by
+    # cameras without a focus motor.
+    focus_dioptres: float = 1.0
     # Optional file written by tools/calibrate_camera.py (overrides diag_fov_deg).
     calibration_file: str = "calibration/camera.yaml"
     # Short exposure reduces motion blur while walking (darker in low light).
@@ -46,9 +62,9 @@ class MountConfig:
     # Used for the head-height part of the walking corridor.
     user_height_m: float = 1.70
     # Camera tilt below horizontal, used when the IMU is off or not working.
-    # The casing is designed for 12 deg (tools/sweep_mount.py camera: 10-15 deg
-    # works for every body height tested).
-    nominal_pitch_deg: float = 12.0
+    # The casing is designed for 16 deg: with the camera on its side, 15-17 deg
+    # works for every body height tested (tools/sweep_mount.py camera).
+    nominal_pitch_deg: float = 16.0
     # Camera pitch/roll minus IMU pitch/roll. Set with tools/check_hardware.py imu.
     imu_pitch_offset_deg: float = 0.0
     imu_roll_offset_deg: float = 0.0
@@ -110,9 +126,9 @@ class UltrasonicConfig:
     min_m: float = 0.25
     max_m: float = 4.5
     # Mount angle relative to the camera, degrees down (- = up). The casing aims
-    # the beam 17 deg above the camera, i.e. 5 deg above horizontal when the camera
-    # is at 12 deg (tools/sweep_mount.py ultrasonic). 0 = same direction as the camera.
-    mount_pitch_deg: float = -17.0
+    # the beam 21 deg above the camera, i.e. 5 deg above horizontal when the camera
+    # is at 16 deg (tools/sweep_mount.py ultrasonic). 0 = same direction as the camera.
+    mount_pitch_deg: float = -21.0
     # Half the beam width (A02YYUW datasheet: 60 deg sensing angle); used to
     # ignore echoes from the ground.
     half_beam_deg: float = 30.0
@@ -320,7 +336,10 @@ def load_config(path: Optional[str] = "config.yaml",
 def laptop_overrides() -> Dict[str, Any]:
     """Settings for running on a laptop with a webcam and no Pi hardware."""
     return {
-        "camera": {"source": "opencv:0"},
+        # A laptop webcam is upright, 4:3 and about 78 deg diagonal
+        # (tools/calibrate_camera.py measures yours).
+        "camera": {"source": "opencv:0", "width": 640, "height": 480, "diag_fov_deg": 78.0,
+                   "rotate_deg": 0, "focus_dioptres": -1.0},
         "detector": {"backend": "ultralytics"},
         "depth": {"mode": "geometry"},
         "ultrasonic": {"enabled": False},
