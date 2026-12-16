@@ -38,6 +38,7 @@ class SimSpecs:
     # A02YYUW: 3-450 cm, about 10 readings/s, accuracy +-(1 cm + 0.3%).
     ultra_period_s: float = 0.1
     ultra_max_m: float = 4.5
+    ultra_bob_m: float = 0.02          # the chest moves up and down about 2 cm while walking
     # HLK-LD2450: about 10 frames/s, +-60 deg wide, about 0.15 m accuracy.
     radar_period_s: float = 0.1
     radar_half_fov_deg: float = 60.0
@@ -180,6 +181,24 @@ class SimWorld:
             return None
         return (max(0.0, x1), max(0.0, y1), min(W - 1.0, x2), min(H - 1.0, y2))
 
+    def _outline(self, o: SimObject) -> Optional[np.ndarray]:
+        """The object's outline in the picture: the convex hull of its projected
+        corners (an upright post leans in the tilted camera, so its bounding box
+        would cover floor beside it)."""
+        import cv2
+        fs, ls, hs = [], [], []
+        for df in (-0.1, 0.1):
+            for dl in (-o.width / 2, o.width / 2):
+                for h in (o.bottom, o.bottom + o.height):
+                    fs.append(max(0.2, o.forward + df))
+                    ls.append(o.lateral + dl)
+                    hs.append(h)
+        u, v, ok = self.ground.project(fs, ls, hs)
+        if not np.all(ok):
+            return None
+        pts = np.stack([u, v], axis=1).astype(np.float32)
+        return cv2.convexHull(pts).reshape(-1, 2)
+
     def render(self, pose: Pose, draw_objects: bool = True) -> np.ndarray:
         import cv2
 
@@ -218,7 +237,9 @@ class SimWorld:
             if box is None:
                 continue
             x1, y1, x2, y2 = (int(v) for v in box)
-            cv2.rectangle(img, (x1, y1), (x2, y2), o.colour, -1)
+            hull = self._outline(o)
+            if hull is not None:
+                cv2.fillConvexPoly(img, np.round(hull).astype(np.int32), o.colour)
             if o.light:
                 lit = {"red": (40, 40, 255), "green": (170, 255, 60)}[o.light]
                 cy = y1 + (y2 - y1) // 4 if o.light == "red" else y2 - (y2 - y1) // 4
@@ -261,25 +282,45 @@ class SimWorld:
         """What a depth model on the AI HAT+ would output: relative depth with an
         unknown scale and offset, about 3% noise. Like the camera, it does not
         see glass. Call after render() so the pose matches the frame."""
+        import cv2
         mh, mw = shape
         W, H = self.cam.width, self.cam.height
         vv, uu = np.mgrid[0:mh, 0:mw].astype(np.float64)
         uu, vv = (uu + 0.5) * W / mw, (vv + 0.5) * H / mh
         z = self.ground.ground_depth(uu, vv)
         z = np.where(np.isfinite(z), np.minimum(z, 40.0), 40.0)
-        p, h = self.ground.pitch, self.ground.h
+        h = self.ground.h
         for o in sorted(self.sc.objects, key=lambda o: -o.forward):
             if not self._active(o) or not o.visible:
                 continue
             box = self._box(o)
             if box is None:
                 continue
-            x1, y1, x2, y2 = box
-            c1, c2 = int(x1 * mw / W), int(np.ceil(x2 * mw / W))
-            r1, r2 = int(y1 * mh / H), int(np.ceil(y2 * mh / H))
-            drop = h - (o.bottom + o.height / 2)
-            zo = max(0.2, o.forward * math.cos(p) + drop * math.sin(p))
-            z[r1:r2, c1:c2] = np.minimum(z[r1:r2, c1:c2], zo)
+            hull = self._outline(o)
+            if hull is None:
+                continue
+            mask = np.zeros((mh, mw), np.uint8)
+            cv2.fillConvexPoly(mask, np.round(hull * [mw / W, mh / H]).astype(np.int32), 1)
+            # where each pixel's ray first meets the object's box (per-pixel depth,
+            # like a real depth model, not one value for the whole object)
+            ys, xs = np.nonzero(mask)
+            if len(ys) == 0:
+                continue
+            qf, ql, qh = self.ground.point_from_depth(uu[ys, xs], vv[ys, xs], 1.0)
+            qh = qh - h                                  # height change per unit depth
+            lo = np.zeros_like(qf)
+            hi = np.full_like(qf, 1e9)
+            for q, a, b in ((qf, max(0.2, o.forward - 0.1), o.forward + 0.1),
+                            (ql, o.lateral - o.width / 2, o.lateral + o.width / 2),
+                            (qh, o.bottom - h, o.bottom + o.height - h)):
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    t1 = np.where(np.abs(q) > 1e-9, a / q, np.where(a <= 0, -1e9, 1e9))
+                    t2 = np.where(np.abs(q) > 1e-9, b / q, np.where(b >= 0, 1e9, -1e9))
+                lo = np.maximum(lo, np.minimum(t1, t2))
+                hi = np.minimum(hi, np.maximum(t1, t2))
+            hit = (lo <= hi) & (lo > 0.05)
+            zz = z[ys, xs]
+            z[ys, xs] = np.where(hit, np.minimum(zz, lo), zz)
         noise = np.random.default_rng(int(self.t * 1000) + 7).normal(1.0, 0.03, z.shape)
         return 0.35 * z * noise + 0.8
 
@@ -319,22 +360,20 @@ class SimWorld:
         if self.t < self._us_next and self._us_value is not None:
             return self._us_value
         self._us_next = self.t + self.specs.ultra_period_s
-        # the sensor sits below the camera lens in the casing
+        # the sensor sits below the camera lens in the casing, and bobs up and
+        # down with the chest while walking
         h = self.cfg.mount.camera_height_m - self.cfg.ultrasonic.below_camera_m
+        if self.sc.user_speed > 0:
+            h += self.specs.ultra_bob_m * math.sin(2 * math.pi * 1.8 * self.t + 0.7)
         axis = self.true_pose().pitch_rad + math.radians(self.cfg.ultrasonic.mount_pitch_deg)
         beam = math.radians(self.cfg.ultrasonic.half_beam_deg)
         best = None
         for o in self.sc.objects:
             if not self._active(o):
                 continue
-            f = o.forward
-            az = math.atan2(max(0.0, abs(o.lateral) - o.width / 2), f)
-            # elevation of the object's bottom/top relative to the (tilted) beam axis
-            e_bot = math.atan2(o.bottom - h, f) + axis
-            e_top = math.atan2(o.bottom + o.height - h, f) + axis
-            el = 0.0 if e_bot <= 0.0 <= e_top else min(abs(e_bot), abs(e_top))
-            if math.hypot(az, el) <= beam and (best is None or f < best):
-                best = f
+            r = self._echo_range(o, h, axis, beam)
+            if r is not None and (best is None or r < best):
+                best = r
         if best is None:
             low_edge = axis + beam
             if low_edge > math.radians(2.0):
@@ -347,6 +386,27 @@ class SimWorld:
             acc = 0.01 + 0.003 * best
             self._us_value = best + self.rng.uniform(-acc, acc)
         return self._us_value
+
+    @staticmethod
+    def _echo_range(o: "SimObject", h: float, axis: float, beam: float) -> Optional[float]:
+        """Range to the nearest point of the object's front face that lies inside
+        the beam cone. Like the real sensor, this is the straight-line (slant)
+        distance, not the distance along the floor: a post beside the path or an
+        awning above it reads further away than its forward distance."""
+        def span(lo, hi, centre):
+            pts = np.linspace(lo, hi, 9)
+            return np.unique(np.append(pts, min(max(centre, lo), hi)))
+        ys = span(o.lateral - o.width / 2, o.lateral + o.width / 2, 0.0)
+        zs = span(o.bottom - h, o.bottom + o.height - h, 0.0)
+        Y, Z = np.meshgrid(ys, zs)
+        X = np.full_like(Y, max(o.forward, 0.05))
+        rng = np.sqrt(X ** 2 + Y ** 2 + Z ** 2)
+        # beam axis points forward and `axis` rad down
+        cos_off = (X * math.cos(axis) - Z * math.sin(axis)) / rng
+        inside = cos_off >= math.cos(beam)
+        if not np.any(inside):
+            return None
+        return float(np.min(rng[inside]))
 
     def radar_targets(self) -> List[RadarTarget]:
         """LD2450 report: targets within range, +-60 deg sideways and +-35 deg up/down
@@ -482,6 +542,7 @@ def scenarios() -> Dict[str, Scenario]:
 
 
 POST_W = 0.15          # square linkway post / door frame, 15 cm across
+SHOULDER_M = 0.23      # half an adult's shoulder width
 
 
 def _post(forward: float, lateral: float, height: float = 2.5, width: float = POST_W) -> "SimObject":
@@ -503,13 +564,15 @@ def _linkway(walk_offset: float) -> List["SimObject"]:
 
 
 def _side_post_scenarios() -> List["Scenario"]:
-    near = 0.3 + POST_W / 2        # post face 0.3 m from the walking line
+    # 0.3 m between the shoulder (about 0.23 m from the walking line) and the
+    # post's face, so the post's centre is 0.6 m from the walking line
+    near = SHOULDER_M + 0.3 + POST_W / 2
     out = [
         Scenario("covered_linkway", "Walking along the middle of a covered linkway: 2.5 m roof, "
                  "posts 1.1 m either side every 3 m. Posts beside the path are not obstacles.",
                  duration=9.0, user_speed=1.0, objects=_linkway(0.0), forbid=["stop"]),
-        Scenario("covered_linkway_near_posts", "The same linkway, walking with the posts 0.3 m to "
-                 "the left (post face 0.3 m from the walking line). A warning is allowed, \"stop\" is not.",
+        Scenario("covered_linkway_near_posts", "The same linkway, walking 0.3 m from the left row of "
+                 "posts (shoulder to post). A warning is allowed, \"stop\" is not.",
                  duration=9.0, user_speed=1.0, objects=_linkway(1.1 - near), forbid=["stop"]),
         Scenario("doorway_frames", "Walking through the middle of a 0.9 m wide doorway: side frames "
                  "(10 cm) and the frame top at 2.05 m. No \"stop\".",
@@ -517,6 +580,13 @@ def _side_post_scenarios() -> List["Scenario"]:
                  objects=[SimObject(None, 3.0, 0.0, width=1.1, height=0.1, bottom=2.05, colour=(120, 100, 80)),
                           _post(3.0, -0.5, height=2.05, width=0.1), _post(3.0, 0.5, height=2.05, width=0.1)],
                  forbid=["stop"]),
+        Scenario("glass_door_framed", "A closed glass door in a 0.9 m door frame: the camera sees the "
+                 "frame but not the glass. The frame must not explain the echo away: \"stop\".",
+                 duration=4.5, user_speed=0.8,
+                 objects=[SimObject(None, 3.2, 0.0, width=0.9, height=2.0, visible=False),
+                          SimObject(None, 3.2, 0.0, width=1.1, height=0.1, bottom=2.05, colour=(120, 100, 80)),
+                          _post(3.2, -0.5, height=2.05, width=0.1), _post(3.2, 0.5, height=2.05, width=0.1)],
+                 expect=["obstacle ahead", "stop"]),
         Scenario("awning_low", "An awning edge at head height (bottom 1.40 m): must get \"stop\".",
                  duration=6.5, user_speed=0.8,
                  objects=[SimObject(None, 4.5, 0.0, width=1.2, height=0.4, bottom=1.40, colour=(60, 110, 170))],
