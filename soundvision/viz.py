@@ -9,8 +9,12 @@ import subprocess
 import tempfile
 import wave
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from .geometry import CameraModel
 
 W, H = 1280, 720
 CAM_W, CAM_H = 853, 640

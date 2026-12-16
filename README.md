@@ -147,10 +147,15 @@ Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
      ultrasonic beam **5 deg above the camera** (11 deg below horizontal), and
      the rear radar pod **just below the base of the neck, aimed 5 deg up**.
      The ultrasonic then warns about glass, poles and overhangs from about
-     1.5 m. Aimed higher it would reach further (2.7 m at 5 deg above
+     1.45 m. Aimed higher it would reach further (2.4 m at 5 deg above
      horizontal) but it also hears door frames and walkway roofs, and the
      doorway and covered_walkway scenarios fail. If you mount it differently,
-     set `ultrasonic.mount_pitch_deg` to its angle relative to the camera.
+     set `ultrasonic.mount_pitch_deg` to its angle relative to the camera, and
+     `ultrasonic.below_camera_m` to how far its centre sits below the lens
+     (0.07 m in this casing).
+   * If the device says "adjust device", the camera has been tilted less than
+     10 deg or more than 22 deg for 3 s: the harness has slipped. Put it back
+     to 16 deg.
 5. Optional, but better distances near the picture edges:
    `tools/calibrate_camera.py --square-mm 25` with a printed chessboard.
 
@@ -201,9 +206,13 @@ python -m soundvision --sim all
 python -m soundvision --sim bicycle_fast --show
 python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
 python -m soundvision --video walk.mp4     # a recorded walk
-python -m pytest                           # 83 tests (1 needs a screen)
+python -m pytest                           # 261 tests (the 4 simulator app tests need Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
+
+GitHub runs the same checks on every push and pull request
+(`.github/workflows/tests.yml`): pyflakes, the tests, and every scenario with
+the default settings and with `config.yaml`.
 
 In the debug window: `w` = what's ahead, `b` = battery, `m` = quiet mode, `q` = quit.
 
@@ -218,7 +227,9 @@ hardware specs (`SimSpecs` in `soundvision/sim.py`, plus `config.yaml`):
 * **Detector:** misses small, far objects more often, boxes jitter, and results
   arrive one frame late (like the Pi at 15 fps).
 * **Ultrasonic sensor:** beam cone, about 10 readings a second, accuracy
-  ±(1 cm + 0.3%), echoes off the ground.
+  ±(1 cm + 0.3%), echoes off the ground. It reports the distance to the
+  nearest point of an object inside the cone (not its centre), and the
+  sensor bobs about 2 cm up and down while walking.
 * **Radar:** 6 m range, ±60° sideways and ±35° up/down from where the pod is
   aimed, 10 reports a second, about 7 cm noise, and the user's own arms
   swinging behind them while walking.
@@ -245,7 +256,7 @@ What it does:
 * **Code folder:** the app runs whatever SoundVision code is in the folder you
   pick. Edit the code, press **Reload code**, press **Play**, and you hear the
   change straight away. No restart.
-* **Scene:** pick one of the 12 scenarios and change it: walking speed, how far
+* **Scene:** pick one of the 37 scenarios and change it: walking speed, how far
   away the object starts, how fast it comes at you, how far to the side.
 * **Hardware tabs:** camera resolution and lens, camera height and tilt, chest
   bounce, ultrasonic beam and range, radar range and noise, Pi frame rate and
@@ -271,6 +282,60 @@ priorities and repeats. What it **cannot** check: how well YOLO detects real
 people, bikes and traffic lights in real light, glare, rain or at night. That
 needs real recordings and real testing.
 
+### Testing the exit check on photos
+
+Before the Pi arrives, the camera exit check (see "Forehead-height obstacles"
+under Known limits) can be tried on phone photos of real places. It is the
+check that decides whether a lost echo was a post beside the path (no "stop")
+or something at head height (keep "stop"), and so far it has only seen
+simulated pictures. Photos of places where it gets it wrong are the most
+useful thing the team can collect.
+
+What to photograph (several of each, in sun, shade and at dusk):
+
+* awnings and shop canopies over the walkway, including pale ones against a
+  bright sky and dark ones in deep shade;
+* hanging signs, especially narrow ones (20-30 cm) and ones next to a lamp
+  post;
+* branches across the path at head height, with the trunk beside the path;
+* covered-linkway posts and lamp posts 0.5-0.7 m beside the walking line,
+  with nothing overhead (these should get no "stop").
+
+How to take each photo:
+
+1. Hold the phone at your chest, at the height the device will be
+   worn (about 1.3 m from the ground; measure it once). Use portrait
+   orientation, back camera, no zoom (1x), no wide-angle or portrait mode.
+2. Tilt the top of the phone away from you so it looks about 16 degrees
+   down, like the device's camera. A spirit-level or angle app helps: on most
+   phones the screen then reads 74 degrees from horizontal. Write down the
+   angle if it is not 16.
+3. Stand on the walking line, facing along the path, where the echo would be
+   lost: about 1.0-1.2 m from an awning, sign or branch, about 0.9-1.3 m from
+   a post beside the path.
+4. With a tape measure, measure the straight-line distance from the phone's
+   lens to the nearest point of the thing (the lower front edge of the
+   awning, sign or branch; the nearest face of the post). Write it down next
+   to the photo's file name, with the phone height and angle.
+5. Look up the phone camera's field of view (the diagonal angle; about 75-80
+   degrees for most main cameras). The device's camera is 79 degrees
+   (`--fov 79`, the default).
+
+Then run, for each photo:
+
+```
+python tools/exit_check_photo.py awning1.jpg --range 1.1 --height 1.3 --tilt 16 --fov 77
+```
+
+It prints the decision ("KEEP STOP" or "post beside the path: no stop") and
+the two scores, and saves `awning1_exitcheck.jpg` with the strips it checked
+drawn on: post strips in green (a clear post), yellow (weak) or red (none);
+overhead pieces in blue, bright where an edge is strong enough to keep the
+"stop"; the best of each drawn thick. A wrong decision on an awning, sign or
+branch ("no stop") is a safety problem: send the photo, the marked copy and
+the measurements to whoever maintains `soundvision/exitcheck.py`. A wrong
+decision on a post ("KEEP STOP") is a false alarm, also worth sending.
+
 ## Settings
 
 All settings and their defaults are in `soundvision/config.py`, with comments.
@@ -283,13 +348,86 @@ tune after user testing:
 * `detector.score_threshold` (0.35): lower means fewer misses but more false alarms.
 * `monitors.average_power_w` (8.0): measure it so the battery estimate is right.
 * `modules.light_zoom` (false): second look for far-away traffic lights.
+* `ultrasonic.hold_s` (1.5): how long an obstacle that left the ultrasonic beam
+  is still warned about.
 
 ## Known limits
 
-* **Ultrasonic aim.** Keep the ultrasonic sensor at the same tilt as the camera.
-  Aimed higher, it warns earlier about glass doors and head-height signs, but in
-  the simulator it then calls door frames and covered-walkway roofs obstacles.
-  Door side posts are not simulated, so check doorways on the real device.
+* **Ultrasonic aim.** The casing aims the ultrasonic sensor 5 deg above the
+  camera (11 deg below horizontal), and `ultrasonic.mount_pitch_deg: -5` tells
+  the software so. That is the highest aim at which, in the simulator, door
+  frames (2.05 m) and covered-walkway roofs (2.5 m) are not called obstacles;
+  aimed 10 deg above the camera it would warn earlier (about 1.8 m instead of
+  1.45 m) but calls every door frame an obstacle. Door side frames are now
+  simulated (scenario doorway_frames: a warning, no "stop"); check doorways
+  on the real device.
+* **"Stop" is only for things in line with the body.** Something whose
+  nearest edge is more than 0.28 m from the walking line
+  (`corridor.stop_half_width_m`: half the shoulders plus 5 cm) gets a warning
+  at most. An ultrasonic echo has no direction, so it always counts as straight
+  ahead.
+* **When "stop" comes.** The rule (`alerts.urgent_*`): time to contact under
+  1.5 s, and either closing at 1.8 m/s or more, or 0.8 m away or less. For
+  something standing still that the user walks toward at 0.6-1.4 m/s, that
+  means at 0.8 m: 1.3 s before contact at 0.6 m/s, 1.0 s at 0.8 m/s, 0.57 s
+  at 1.4 m/s. (It is not 1.2 m at 0.8 m/s: the 0.8 m limit applies too.) A
+  person or bicycle the camera tracks in the path gets "stop" earlier as it
+  closes faster (`alerts.urgent_blend_from_mps`): a person walking toward a
+  walking user (1.8 m/s together) at about 2.3-2.5 m, 1.3-1.4 s before
+  contact: still about 0.2 s later than the 1.5 s rule, because the camera's
+  speed estimate lags. In the simulator (5 runs each at 0.6, 0.8, 1.0 and
+  1.4 m/s, both depth modes), every awning, sign, branch, pole and glass door
+  gets "stop" no later than one processed frame after the 0.8 m point (at
+  0.73-1.02 m), with two exceptions: the high awning below, and the low
+  awning (bottom at 1.40 m), which stays in the beam and gets "stop" from its
+  echo at 0.74 m when walking at 0.6 m/s (0.1 s late) and, in 1 run of 5,
+  at 0.67 m at 1.4 m/s. The echo reads a few cm long for it and comes every
+  other frame. Raising the 0.8 m limit for echoes would fix that, but at
+  0.86 m a post 0.5 m beside the path gets "stop" again (10 of 10 runs at
+  1.0 m/s), so the limit stays.
+* **Forehead-height obstacles** (an awning, a low sign, a branch). The top
+  edge of the ultrasonic beam passes under them about 1 m before the user
+  reaches them. So something that was coming closer when it left the beam is
+  kept for up to 1.5 s (`ultrasonic.hold_s`), moving closer at the walking
+  speed (at least 0.8 m/s, `ultrasonic.hold_min_walk_mps`), and gets "stop".
+  The echo counts as lost at once when the reading becomes the ground echo,
+  when readings stop coming for 0.3 s (`ultrasonic.lost_after_s`; some
+  sensors send nothing when no echo comes back), or when a new echo is
+  clearly further away than the tracked one should be by now
+  (`ultrasonic.exit_jump_m`): a lamp post beside a sign, or the trunk of a
+  tree whose branch crosses the path, still echoes after the sign or branch
+  has left the beam. Each reading is used once, with its own time.
+  The sensor can't tell whether it left the beam upward or sideways, so the
+  camera decides (`ultrasonic.exit_check`), and only when the echo has
+  really gone (not when another echo carries on, such as the lamp post next
+  to a sign). The hold is dropped only for a clear post (an edge over at
+  least 70% of the post line) standing where it would leave the side of the
+  beam, with clearly no overhead edge: the overhead edge is looked for in
+  12 cm pieces across 0.9 m, and any piece with an edge over 30% of it keeps
+  the hold, so a 20 cm sign or a 5 cm branch is enough. An awning that shows
+  no edge (as bright as the sky, or dark in deep shadow) has no post either,
+  so it keeps "stop". If the picture is dark, blurred or unclear, the hold is
+  kept, because that is the safer mistake. To try the check on real photos,
+  see "Testing the exit check on photos" below. In
+  `hailo` mode the depth map can also drop the hold, but only where the camera
+  sees up to head height. This check is tuned on simulated pictures only:
+  on the real device an awning with a faint edge next to a post or door
+  frame could lose its "stop", and a post in front of a busy background could
+  still get one. Test both (docs/first-pi-test.md).
+* **An awning just above head height (1.75 m) in `geometry` mode** gets
+  "stop" only when walking slowly (0.6-0.8 m/s). It is nearer than the ground
+  echo for only about 0.2 m of walking, so at 1 m/s and faster the sensor
+  gets at most one usable reading of it. `hailo` mode gets it at every speed
+  (at 0.86-1.02 m).
+* **Posts and door frames beside the path.** In the simulator (5 runs, both
+  depth modes): posts 0.9 m or more beside the walking line (centre to
+  centre) and the posts of a covered linkway walked along the middle get no
+  warning at all. Posts 0.5-0.7 m beside the line, door side frames, and
+  linkway posts 0.3 m from the shoulder get "obstacle ahead" (the beam is 60
+  deg wide and the echo has no direction) but not "stop". A post whose face
+  is within about 10 cm of the shoulder still gets "stop", from the echo
+  while it is in the beam: the software can't tell it from a glass door
+  in its frame (scenario glass_door_framed), which must get "stop".
 * **1 GB of RAM is untested.** To save memory, the voice unloads after 60 s
   unused (saved phrases such as "stop" still play; a new phrase reloads it,
   about a second's delay), and `install.sh` turns on compressed memory (zram).
@@ -309,11 +447,14 @@ tune after user testing:
   grates) are called steps. That is simulation: test on real stairs, with a
   spotter. Going-down steps and kerbs are not detected (design doc: v2).
 * **Zebra crossing** detection is tuned on simulated scenes only.
-* **Ultrasonic near the ground echo:** readings within 0.25 m of where the
-  beam would hit the ground (about 3 m ahead at the default height and tilt) are
-  ignored, so the ultrasonic sensor misses an object at exactly that distance
-  until it is closer. The camera still sees it. The simulator shows this as
-  "ignored: could be the ground".
+* **Ultrasonic range is short:** the lower edge of the beam hits the ground
+  about 1.9 m ahead (sensor 1.23 m up, 72 mm below the lens, beam 11 deg down
+  and 30 deg either side). Every reading from 0.25 m short of that onward
+  (`ultrasonic.ground_echo_margin_m`), so from about 1.6 m, is ignored, because
+  it could be the ground. The ultrasonic sensor therefore only reports things
+  closer than about 1.6 m. The camera still sees things further away that YOLO
+  knows, and in `hailo` mode anything in the path. The simulator shows ignored
+  readings as "ignored: could be the ground".
 * **The traffic light** is read by colour and needs several frames to agree. It
   never says it is safe to cross, and never says green while red was seen in
   the last 3 frames. The lamp is found by its colour (lit LEDs often record as
@@ -360,7 +501,7 @@ soundvision/
   hud.py            debug window
 simulator.py        starts the simulator app (run_simulator.bat / .sh)
 tools/              check_hardware.py, calibrate_camera.py, make_demo.py, bench_modules.py,
-                    sweep_mount.py
+                    exit_check_photo.py, sweep_mount.py
 casing/             3D-printed casing: STL files to print, STEP, drawing, and the
                     build123d source with fit checks (see casing/README.md)
 deploy/             install.sh, soundvision.service

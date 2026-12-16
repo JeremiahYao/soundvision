@@ -62,6 +62,8 @@ def make_cfg(height: float, pitch: float, depth: str = "geometry", us_tilt: floa
     cfg.ultrasonic.half_beam_deg = 30.0          # A02YYUW datasheet: 60 deg sensing angle
     cfg.radar.mount_height_m = round(RADAR_RATIO * cfg.mount.user_height_m, 2)
     cfg.system.log_alerts = False
+    # tilts outside the casing's range are swept on purpose: no "adjust device"
+    cfg.mount.pitch_min_deg, cfg.mount.pitch_max_deg = -90.0, 90.0
     return cfg
 
 
@@ -130,8 +132,8 @@ def run_one(args):
             if ob.source in ("camera", "depth"):
                 cam = True
                 err = ob.forward_m - true_d
-            elif ob.source == "ultrasonic":
-                us = True
+            elif ob.source == "ultrasonic" and not ob.held:
+                us = True          # a real reading, not one held after it left the beam
         # The scene merges a camera/depth obstacle with the ultrasonic reading of
         # the same thing, so also look at what the camera and depth check saw.
         dc = res.depth.corridor if res.depth is not None and res.depth.valid else None
@@ -252,6 +254,10 @@ def ultrasonic_sweep(quick: bool = False, camera_pitch: float = 17.0, height: fl
     for things YOLO doesn't know). Angles are of the beam's centre line: + = below
     horizontal, - = above. Relative to the camera: beam angle - camera tilt."""
     axes = [-20, -15, -10, -5, 0, 5, 10, 15] if not quick else [-10, 0, 10]
+    # also the aims that are a whole number of degrees from the camera's tilt
+    # (the casing sets the beam relative to the camera: 5 deg above it today)
+    rel = [-21, -16, -10, -5, 0, 5] if not quick else [-5]
+    axes = sorted(set(axes) | {round(camera_pitch + r, 1) for r in rel})
     seeds = [1, 2] if not quick else [1]
     probes = ["probe_overhang", "probe_bin", "probe_pole", "probe_glass"]
     # glass_door must warn; doorway and covered_walkway must stay quiet (an
@@ -272,7 +278,8 @@ def ultrasonic_sweep(quick: bool = False, camera_pitch: float = 17.0, height: fl
         row = dict(beam_axis_deg=a, relative_to_camera_deg=a - camera_pitch)
         for half in (30.0, 25.0):
             low = math.radians(a + half)
-            echo = height / math.sin(low) if low > math.radians(2) else float("inf")
+            us_h = height - load_config(None).ultrasonic.below_camera_m   # sensor below the lens
+            echo = us_h / math.sin(low) if low > math.radians(2) else float("inf")
             row[f"ground_echo_m_beam{int(2 * half)}"] = round(min(echo, 99.0), 2)
         for n in probes:
             rows = [r for r in mine if r["name"] == n]

@@ -27,6 +27,9 @@ ultrasonic:
   mount_pitch_deg: -5.0        # beam angle relative to the camera (- = up): the casing aims it 5 deg above
                                # the camera, i.e. 11 deg below horizontal with the camera at 16 deg
   half_beam_deg: 30.0          # A02YYUW: 60 deg sensing angle
+  below_camera_m: 0.07         # sensor centre below the camera lens in the casing (about 72 mm)
+  exit_check: true             # lost echo: the camera checks for a post beside the path before
+                               # dropping the "stop" hold (README, Known limits)
 
 radar:
   enabled: true                # rear radar (listed as v2 in the design doc)

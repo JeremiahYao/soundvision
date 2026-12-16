@@ -68,9 +68,12 @@ class MountConfig:
     # Camera pitch/roll minus IMU pitch/roll. Set with tools/check_hardware.py imu.
     imu_pitch_offset_deg: float = 0.0
     imu_roll_offset_deg: float = 0.0
-    # Outside these limits the device says "adjust device".
-    pitch_min_deg: float = -10.0
-    pitch_max_deg: float = 35.0
+    # Outside these limits for monitors.adjust_hold_s (3 s) the device says
+    # "adjust device". The casing holds the camera at 15-17 deg; 10-22 deg leaves
+    # room for chest bounce and leaning while walking but catches a harness
+    # that has slipped far enough to shorten or lengthen the distances.
+    pitch_min_deg: float = 10.0
+    pitch_max_deg: float = 22.0
     roll_max_deg: float = 25.0
 
 
@@ -107,8 +110,14 @@ class DepthConfig:
 
 @dataclass
 class CorridorConfig:
-    # Half the width of the walking corridor (shoulders plus margin).
+    # Half the width of the walking corridor (shoulders plus margin). Anything
+    # in it is warned about.
     half_width_m: float = 0.45
+    # "Stop" only for something that would hit the body: its nearest edge less
+    # than this from the walking line (half the shoulder width, about 0.23 m,
+    # plus 5 cm). A post or door frame further out gets a warning, not "stop".
+    # An ultrasonic echo whose direction is unknown counts as straight ahead.
+    stop_half_width_m: float = 0.28
     # Ignore anything lower than this: the cane covers the ground.
     min_height_m: float = 0.25
     # Corridor extends this far above the user's head.
@@ -131,13 +140,42 @@ class UltrasonicConfig:
     # further but reports door frames and walkway roofs as obstacles (scenarios
     # doorway and covered_walkway). 0 = same direction as the camera.
     mount_pitch_deg: float = -5.0
+    # How far the sensor sits below the camera lens when worn: the casing holds
+    # its centre about 72 mm below the lens (casing/build_casing.py, lens_xz()
+    # and us_point()). Used to work out where the beam meets the ground.
+    below_camera_m: float = 0.07
     # Half the beam width (A02YYUW datasheet: 60 deg sensing angle); used to
     # ignore echoes from the ground.
     half_beam_deg: float = 30.0
     # Readings this close to the expected ground echo are ignored.
     ground_echo_margin_m: float = 0.25
-    # Readings older than this are treated as missing.
+    # Readings older than this are treated as missing (sensor not working).
     stale_s: float = 0.5
+    # No new reading for this long means no echo came back: something that
+    # was closing in has left the beam, so the hold starts (some sensors send
+    # nothing instead of the ground echo). About 3 missed readings.
+    lost_after_s: float = 0.3
+    # A new echo this much further away than the tracked one should be by now
+    # (at its closing speed) means the nearer thing has left the beam while
+    # something further on (a lamp post beside a sign) still echoes. Readings
+    # vary by about +-3 cm (accuracy and chest bob).
+    exit_jump_m: float = 0.10
+    # Something closing in that drops out of the beam (the top edge of the beam
+    # passes under a forehead-height awning at about 1 m) is kept this long,
+    # moved closer at the speed it was closing, so it still gets "stop".
+    # Only when it was closing at between hold_min_mps and hold_max_mps.
+    hold_s: float = 1.5
+    hold_min_mps: float = 0.3
+    hold_max_mps: float = 2.5
+    # The held obstacle moves closer at the walking speed worked out from the
+    # readings (perception._echo_speed), but never slower than this: with only
+    # a few readings the speed is unknown, and a held obstacle that moves too
+    # slowly gets its "stop" too late.
+    hold_min_walk_mps: float = 0.8
+    # When the echo is lost, check the camera picture for a post standing
+    # beside the path where one would leave the side of the beam, and drop the
+    # hold if there is one and no awning edge (soundvision/exitcheck.py).
+    exit_check: bool = True
 
 
 @dataclass
@@ -213,6 +251,12 @@ class AlertConfig:
     # ...and the object is closing faster than walking pace, or is this close.
     urgent_moving_mps: float = 1.8
     urgent_distance_m: float = 0.8
+    # For something the camera tracks in the path (a person, a bicycle) closing
+    # faster than this, the "this close" distance grows smoothly from
+    # urgent_distance_m to closing x urgent_ttc_s at urgent_moving_mps, so a
+    # person walking toward the user doesn't wait until 0.8 m (alerts.py,
+    # urgent_distance).
+    urgent_blend_from_mps: float = 1.0
     # Warning beeps for corridor obstacles closer than this.
     warn_distance_m: float = 3.0
     quiet_warn_distance_m: float = 1.5
@@ -246,7 +290,7 @@ class ModuleConfig:
     # Second look for far-away traffic lights: every Nth frame, run the
     # detector again on the middle half of the frame above the horizon,
     # enlarged 2x. A pedestrian signal across a 15-20 m road is only about
-    # 4 x 8 pixels in the 640 x 480 frame, too small for YOLO to find. Costs
+    # 5 x 9 pixels in the 360 x 640 picture, too small for YOLO to find. Costs
     # one extra detector run every Nth frame. Off until tested on the Pi.
     light_zoom: bool = False
     light_zoom_every: int = 3

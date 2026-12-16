@@ -21,6 +21,7 @@ def app():
     from soundvision.simapp import App
     a = App(root, ROOT)
     yield a
+    a.close()           # wait for the speech/sound-card thread before Tk and Python go
     root.destroy()
 
 
@@ -42,3 +43,41 @@ def test_form_changes_reach_the_config(app):
     app.reset_settings()
     cfg, specs, sc, seed = app.build()
     assert cfg.mount.camera_height_m == pytest.approx(1.3) and cfg.depth.mode == "geometry"
+
+
+def test_run_all_uses_the_loaded_config_and_the_form(app, tmp_path, monkeypatch):
+    own = tmp_path / "mine.yaml"
+    own.write_text("ultrasonic:\n  hold_s: 0.9\n")
+    app.base_config = own                       # as after "Load config.yaml"
+    app.vars["mount.camera_height_m"].set("1.2")
+    seen = []
+
+    class FakeSession:
+        def __init__(self, sc, cfg, specs=None, **kw):
+            seen.append(cfg)
+            self.metrics = type("M", (), {"summary": lambda self: []})()
+
+        def run(self):
+            pass
+
+        def verdict(self):
+            return True, [], []
+
+        def close(self):
+            pass
+    monkeypatch.setattr(app.code.simsession, "SimSession", FakeSession)
+    app.run_all()
+    app.runner.join(timeout=10)
+    assert len(seen) == len(app.code.sim.scenarios())
+    assert all(c.ultrasonic.hold_s == pytest.approx(0.9) for c in seen)
+    assert all(c.mount.camera_height_m == pytest.approx(1.2) for c in seen)
+
+
+def test_closing_waits_for_the_background_speech_threads(app):
+    """The CI crash ("Segmentation fault" after the tests passed): the window
+    went while a background thread was still inside the sound library."""
+    import threading
+    app.close()
+    alive = [t.name for t in threading.enumerate() if t.name in ("speech-init", "speech-prewarm")]
+    assert alive == []
+    assert app.runner is None
