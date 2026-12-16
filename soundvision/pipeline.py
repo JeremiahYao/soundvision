@@ -65,6 +65,32 @@ def merge_light_detections(dets: Sequence[Detection], zoom: Sequence[Detection])
     return out
 
 
+def zoom_region(frame_hw, ground: GroundModel):
+    """(x0, y0, x1, y1) of the traffic light zoom: the middle half of the
+    frame, above the horizon. None if it would be too small."""
+    H, W = frame_hw
+    hv = float(np.clip(ground.horizon_v(), 0.25 * H, 0.75 * H))
+    x0, x1 = int(0.25 * W), int(0.75 * W)
+    y0, y1 = int(max(0.0, hv - 0.45 * H)), int(min(float(H), hv + 0.05 * H))
+    if x1 - x0 < 16 or y1 - y0 < 16:
+        return None
+    return x0, y0, x1, y1
+
+
+def zoom_lights(detector: Detector, frame: np.ndarray, ground: GroundModel) -> List[Detection]:
+    """Traffic lights found in an enlarged view of the zoom region, in
+    full-frame pixels. The detector enlarges the crop to its input size, so
+    small far-away lights become big enough."""
+    region = zoom_region(frame.shape[:2], ground)
+    if region is None:
+        return []
+    x0, y0, x1, y1 = region
+    found = detector.detect(np.ascontiguousarray(frame[y0:y1, x0:x1]))
+    return [Detection(box=(d.box[0] + x0, d.box[1] + y0, d.box[2] + x0, d.box[3] + y0),
+                      score=d.score, class_id=d.class_id)
+            for d in found if d.class_id == TRAFFIC_LIGHT_ID]
+
+
 class Pipeline:
     def __init__(self, cfg: Config, camera: CameraModel, detector: Optional[Detector],
                  audio, pose_source: PoseSource, start_time: float,
@@ -225,23 +251,11 @@ class Pipeline:
         self.dropped.append(name)
 
     def _zoom_for_lights(self, frame: np.ndarray) -> List[Detection]:
-        """Traffic lights found in an enlarged view of the middle of the frame,
-        above the horizon, in full-frame pixels. The detector enlarges the
-        crop to its input size, so small far-away lights become big enough."""
-        H, W = frame.shape[:2]
-        hv = float(np.clip(self.ground.horizon_v(), 0.25 * H, 0.75 * H))
-        x0, x1 = int(0.25 * W), int(0.75 * W)
-        y0, y1 = int(max(0.0, hv - 0.45 * H)), int(min(float(H), hv + 0.05 * H))
-        if x1 - x0 < 16 or y1 - y0 < 16:
-            return []
         try:
-            found = self.detector.detect(np.ascontiguousarray(frame[y0:y1, x0:x1]))
+            return zoom_lights(self.detector, frame, self.ground)
         except Exception as exc:
             log.warning("traffic light zoom failed: %s", exc)
             return []
-        return [Detection(box=(d.box[0] + x0, d.box[1] + y0, d.box[2] + x0, d.box[3] + y0),
-                          score=d.score, class_id=d.class_id)
-                for d in found if d.class_id == TRAFFIC_LIGHT_ID]
 
     def say(self, alert: Alert, now: float) -> None:
         self.audio.play(alert)

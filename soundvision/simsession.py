@@ -44,7 +44,10 @@ class Metrics:
 
 class SimSession:
     def __init__(self, scenario: Scenario, cfg: Optional[Config] = None,
-                 specs: Optional[SimSpecs] = None, seed: int = 1, audio=None, echo: bool = False):
+                 specs: Optional[SimSpecs] = None, seed: int = 1, audio=None, echo: bool = False,
+                 frame_detector=None):
+        """frame_detector: run this detector on the rendered frames (so the
+        traffic light zoom runs too) instead of reporting the drawn boxes."""
         from .audio import RecordingAudio
         from .depth import DepthPipeline
         from .pipeline import Pipeline
@@ -76,7 +79,8 @@ class SimSession:
             def get(self, now):
                 return world.pose()
 
-        self.pipe = Pipeline(c, self.camera, None, self.audio, SimPose(c.mount), 0.0,
+        self.frame_detector = frame_detector
+        self.pipe = Pipeline(c, self.camera, frame_detector, self.audio, SimPose(c.mount), 0.0,
                              depth=self.depth, ultrasonic=self.ultra, radar=self.radar,
                              read_hw=False)
         self.metrics = Metrics()
@@ -100,7 +104,8 @@ class SimSession:
         if self.radar is not None:
             self.radar.push(w.radar_targets(), t=w.t)
         rel = w.depth_map() if self.depth is not None else None
-        res = self.pipe.step(frame, w.t, detections=w.detections(), depth_rel=rel)
+        dets = None if self.frame_detector is not None else w.detections()
+        res = self.pipe.step(frame, w.t, detections=dets, depth_rel=rel)
         self._measure(res)
         self.frame, self.result = frame, res
         return frame, res
