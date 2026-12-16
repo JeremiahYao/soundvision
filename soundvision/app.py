@@ -234,9 +234,8 @@ def main(argv=None) -> int:
     args = parse_args(argv)
     overrides = {}
     if args.laptop or args.video:
-        overrides = laptop_overrides()
-        if args.video:
-            overrides["camera"] = {"source": args.video}
+        # a video is read upright at its own size (it used to be turned on its side)
+        overrides = laptop_overrides(args.video)
     if args.sim:
         overrides = {"detector": {"backend": "sim"}, "imu": {"enabled": False},
                      "buttons": {"enabled": False}}

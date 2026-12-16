@@ -353,7 +353,31 @@ def load_config(path: Optional[str] = "config.yaml",
     return cfg
 
 
-def laptop_overrides() -> Dict[str, Any]:
+def video_size(path: str):
+    """(width, height) of a video file's frames, or None."""
+    try:
+        import cv2
+        cap = cv2.VideoCapture(path)
+        ok, frame = cap.read()
+        cap.release()
+        return (frame.shape[1], frame.shape[0]) if ok else None
+    except Exception:
+        return None
+
+
+def laptop_overrides(video: Optional[str] = None) -> Dict[str, Any]:
+    """Laptop settings; with `video`, read that file (upright, at its own size)
+    instead of the webcam."""
+    out = _laptop_overrides()
+    if video:
+        out["camera"] = dict(out["camera"], source=video)
+        size = video_size(video)
+        if size is not None:
+            out["camera"]["width"], out["camera"]["height"] = size
+    return out
+
+
+def _laptop_overrides() -> Dict[str, Any]:
     """Settings for running on a laptop with a webcam and no Pi hardware."""
     return {
         # A laptop webcam is upright, 4:3 and about 78 deg diagonal
