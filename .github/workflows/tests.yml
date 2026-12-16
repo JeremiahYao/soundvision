@@ -1,0 +1,33 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-sim.txt
+      - name: System packages (screen for the simulator app test, sound library)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libportaudio2 libgl1
+      - name: Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-sim.txt pytest pyflakes
+      - name: pyflakes
+        run: pyflakes soundvision tools tests
+      - name: Tests
+        run: xvfb-run -a python -m pytest -q
+      - name: Every simulated scenario, default settings
+        run: python -m soundvision --sim all --config none
+      - name: Every simulated scenario, config.yaml
+        run: python -m soundvision --sim all --config config.yaml

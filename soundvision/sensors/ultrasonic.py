@@ -93,11 +93,12 @@ class Ultrasonic:
             return list(self._history)
 
     def ground_echo_m(self, device_pitch_rad: float, camera_height_m: float) -> float:
-        """Distance at which the lower edge of the beam would hit flat ground."""
+        """Distance at which the lower edge of the beam would hit flat ground.
+        The sensor sits ultrasonic.below_camera_m below the camera lens."""
         angle = device_pitch_rad + math.radians(self.cfg.mount_pitch_deg + self.cfg.half_beam_deg)
         if angle <= math.radians(2.0):
             return float("inf")
-        return camera_height_m / math.sin(angle)
+        return max(camera_height_m - self.cfg.below_camera_m, 0.05) / math.sin(angle)
 
     def obstacle_distance(self, now: float, device_pitch_rad: float,
                           camera_height_m: float) -> Optional[float]:

@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, field, replace
-from typing import List, Optional, Sequence, Tuple
+from dataclasses import dataclass, replace
+from typing import List, Optional
 
 import numpy as np
 
@@ -335,7 +335,6 @@ def render_light(truth: Optional[str], kind: str, background: str, size_px: int,
     so far-away lights lose detail like they do on a real sensor."""
     import cv2
 
-    S = 8                                        # draw at 8x, then shrink
     hh = 120 if kind == "vehicle" else 90        # head height at the drawing scale (px)
     hw = 44 if kind == "vehicle" else 46
     mx, my = int(margin * hw), int(margin * hh)

@@ -165,6 +165,7 @@ class Pipeline:
             us_m = self.ultrasonic.obstacle_distance(now, us_angle, self.cfg.mount.camera_height_m)
         radar_obs = self.radar.obstacles(now) if self.radar is not None else []
 
+        self.builder.frame = frame
         scene = self.builder.build(now, pose, tracks, depth_res, self.depth, us_m, us_ok, radar_obs)
 
         events = []

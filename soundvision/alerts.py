@@ -136,7 +136,10 @@ class AlertEngine:
         corridor = sorted((o for o in front if o.in_corridor), key=lambda o: o.forward_m)
 
         # 1. URGENT: collision likely within about 1-2 seconds
+        stop_hw = self.cfg.corridor.stop_half_width_m
         for o in corridor:
+            if o.clearance_m is not None and o.clearance_m >= stop_hw:
+                continue        # beside the path (a post, a door frame): a warning, never "stop"
             fast = o.closing_mps >= self.a.urgent_moving_mps
             close = o.forward_m <= self.a.urgent_distance_m and o.closing_mps > 0.2
             if o.ttc_s <= self.a.urgent_ttc_s and (fast or close):

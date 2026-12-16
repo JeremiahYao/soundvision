@@ -137,6 +137,42 @@ def test_tilt_monitor():
     assert not st.pose_ok and any(e.fragments == ["adjust device"] for e in st.events)
 
 
+def _adjust_said(pitch_of_t, seconds=30.0, dt=1 / 15):
+    cfg = Config()
+    m = Monitors(cfg.monitors, cfg.mount, 0.0, read_hw=False)
+    t, said = 0.0, False
+    while t < seconds:
+        st = m.update(t, None, Pose(pitch_of_t(t), 0.0, from_imu=True, timestamp=t))
+        said |= any(e.fragments == ["adjust device"] for e in st.events)
+        t += dt
+    return said
+
+
+@pytest.mark.parametrize("bounce_deg", [1.5, 3.0, 5.0])
+def test_walking_at_the_casing_tilt_never_says_adjust_device(bounce_deg):
+    from soundvision.sim import Scenario, SimWorld
+    cfg = Config()
+    cam = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
+    sc = Scenario("walk", "", duration=30.0, user_speed=1.2, pitch_deg=16.0, bounce_deg=bounce_deg)
+    world = SimWorld(sc, cfg, cam)
+
+    def pitch(t):
+        world.t = t
+        return world.pose().pitch_rad          # chest bounce plus tilt-sensor noise
+    assert not _adjust_said(pitch)
+
+
+@pytest.mark.parametrize("deg", [5.0, 25.0])
+def test_steady_wrong_tilt_says_adjust_device(deg):
+    assert _adjust_said(lambda t: math.radians(deg), seconds=5.0)
+
+
+def test_adjust_device_limits_fit_the_casing():
+    m = Config().mount
+    assert m.pitch_min_deg < 15.0 and m.pitch_max_deg > 17.0
+    assert 9.0 <= m.pitch_min_deg <= 11.0 and 21.0 <= m.pitch_max_deg <= 23.0
+
+
 # --- traffic light colour ----------------------------------------------------------
 
 def _light(bgr, where="top"):
@@ -252,3 +288,87 @@ def test_fast_mover_is_described_by_arrival_time():
     walker = Obstacle("camera", "person", 2.5, 0.0, True, track_id=6)
     walker.closing_mps, walker.ttc_s = 1.0, 2.5
     assert eng.distance_words(walker) == "far"
+
+
+# --- forehead-height obstacles (awning) ---------------------------------------------
+
+@pytest.mark.parametrize("mode", ["geometry", "hailo"])
+def test_awning_gets_stop_before_contact_in_both_depth_modes(mode):
+    from soundvision.config import load_config
+    for seed in (1, 2, 3):
+        passed, audio = run_scenario("awning", cfg=load_config(None, {"depth": {"mode": mode}}),
+                                     echo=False, seed=seed)
+        assert passed, audio.events
+        stops = [t for t, kind, _ in audio.events if kind == "URGENT"]
+        # the user (speed 0.8 m/s) reaches it at (4.5 - 0.15) / 0.8 = 5.4 s
+        assert stops and stops[0] < 5.0
+
+
+def _builder(cfg=None):
+    from soundvision.perception import SceneBuilder
+    cfg = cfg or Config()
+    cam = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
+    return SceneBuilder(cfg, GroundModel(cam, cfg.mount.camera_height_m), (cam.height, cam.width))
+
+
+def _walk_in(b, start=1.6, end=1.0, speed=0.8, t0=0.0, dt=0.1):
+    t, d = t0, start
+    while d > end:
+        b.ultrasonic_obstacles(d, t)
+        t, d = t + dt, d - speed * dt
+    return t
+
+
+def test_ultrasonic_obstacle_is_held_after_it_leaves_the_beam():
+    b = _builder()
+    t = _walk_in(b)
+    held = b.ultrasonic_obstacles(None, t + 0.3)       # the beam passed under it
+    assert len(held) == 1
+    o = held[0]
+    assert o.forward_m == pytest.approx(1.0 - 0.8 * 0.3 - 0.8 * 0.1, abs=0.12)
+    assert o.held and o.closing_mps == pytest.approx(0.8, abs=0.1) and o.ttc_s < 1.5
+    # it gets "stop" before the user reaches it
+    eng = AlertEngine(Config())
+    texts = []
+    for k in range(10):
+        now = t + 0.3 + 0.1 * k
+        texts += [a.text for a in eng.update(scene(b.ultrasonic_obstacles(None, now)),
+                                             SystemStatus(), [], now)[0]]
+    assert "stop" in texts
+    # and is forgotten after hold_s
+    assert b.ultrasonic_obstacles(None, t + Config().ultrasonic.hold_s + 0.2) == []
+
+
+def test_ultrasonic_obstacle_not_held_when_it_was_not_closing():
+    b = _builder()
+    for k in range(10):
+        b.ultrasonic_obstacles(1.2, 0.1 * k)            # standing still
+    assert b.ultrasonic_obstacles(None, 1.1) == []
+
+
+def test_held_ultrasonic_obstacle_dropped_when_depth_sees_a_clear_corridor():
+    b = _builder()
+    t = _walk_in(b)
+    assert b.ultrasonic_obstacles(None, t + 0.2, clear_to_m=1.0)       # depth sees it
+    assert b.ultrasonic_obstacles(None, t + 0.3, clear_to_m=5.0) == []  # depth: clear
+    assert b.ultrasonic_obstacles(None, t + 0.4) == []                  # stays forgotten
+
+
+def test_held_obstacle_kept_when_something_further_away_enters_the_beam():
+    b = _builder()
+    t = _walk_in(b)
+    out = b.ultrasonic_obstacles(1.6, t + 0.2)            # a wall behind it
+    assert sorted(round(o.forward_m, 1) for o in out)[0] < 1.0 and len(out) == 2
+
+
+def test_depth_corridor_obstacle_gets_a_closing_speed():
+    b = _builder()
+    for k in range(10):
+        o = Obstacle("depth", "obstacle", 2.0 - 0.08 * k, 0.0, True, height_band="head")
+        b.depth_closing(o, 0.1 * k)
+    assert o.closing_mps == pytest.approx(0.8, abs=0.05)
+    assert o.ttc_s == pytest.approx(o.forward_m / o.closing_mps)
+    # a jump to something else starts afresh
+    o2 = Obstacle("depth", "obstacle", 4.0, 0.0, True)
+    b.depth_closing(o2, 1.0)
+    assert o2.closing_mps == 0.0
