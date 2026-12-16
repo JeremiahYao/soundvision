@@ -39,8 +39,16 @@ CHEST_RATIO = 0.74
 RADAR_RATIO = 0.80
 
 
+# Cameras the sweep can model: (width, height, diagonal field of view for the
+# pinhole model). CM3 Wide: 102 x 67 deg view, read 16:9 and scaled to 640 x 360.
+CAMERAS = {"imx219-120": (640, 480, 120.0), "cm3-wide": (640, 360, 107.0),
+           "cm3-wide-portrait": (360, 640, 107.0)}
+CAMERA = "imx219-120"
+
+
 def make_cfg(height: float, pitch: float, depth: str = "geometry", us_tilt: float = None):
     cfg = load_config(None)
+    cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg = CAMERAS[CAMERA]
     cfg.mount.camera_height_m = height
     cfg.mount.user_height_m = round(height / CHEST_RATIO, 2)
     cfg.mount.nominal_pitch_deg = pitch
@@ -93,7 +101,10 @@ def _sustained(flags, need=3, window=5):
 def run_one(args):
     """One scenario run. Standard scenarios: pass/fail. Probes: how far away the
     thing is first seen (camera/depth, and ultrasonic), and how close it is still seen."""
-    name, height, pitch, depth, seed, us_tilt = args
+    name, height, pitch, depth, seed, us_tilt = args[:6]
+    global CAMERA
+    if len(args) > 6:
+        CAMERA = args[6]
     cfg = make_cfg(height, pitch, depth, us_tilt)
     sc = scenarios().get(name) or probe_scenarios(cfg.mount.user_height_m)[name]
     sc = copy.deepcopy(sc)
@@ -147,15 +158,16 @@ def run_one(args):
 
 def run_steps(args):
     from soundvision import simscenes
-    sc, height, pitch = args
-    first, hits = simscenes.approach(sc, true_h=height, nominal_pitch=pitch)
+    sc, height, pitch, camera = args
+    cfg = load_config(None)
+    cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg = CAMERAS[camera]
+    first, hits = simscenes.approach(sc, cfg, true_h=height, nominal_pitch=pitch)
     return dict(kind=sc.kind, height=height, pitch=pitch, first=first, false=bool(hits))
 
 
 def view_geometry(height: float, pitch: float) -> dict:
     """What the camera can see, for this height and tilt."""
-    cfg = load_config(None)
-    cam = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
+    cam = CameraModel(*CAMERAS[CAMERA])
     half_v = math.degrees(math.atan((cam.height / 2) / cam.fy))
     user_h = height / CHEST_RATIO
     low_edge = pitch + half_v                    # bottom of the picture, degrees below horizontal
@@ -182,15 +194,15 @@ def camera_sweep(quick: bool = False, heights=None, tag: str = "camera") -> list
     heights = heights or ([1.15, 1.25, 1.35, 1.45] if not quick else [1.30])
     seeds = [1, 2] if not quick else [1]
     names = list(scenarios().keys())
-    jobs = [(n, h, p, "geometry", s, None) for h in heights for p in pitches for n in names for s in seeds]
-    jobs += [(n, h, p, d, s, None) for h in heights for p in pitches
+    jobs = [(n, h, p, "geometry", s, None, CAMERA) for h in heights for p in pitches for n in names for s in seeds]
+    jobs += [(n, h, p, d, s, None, CAMERA) for h in heights for p in pitches
              for n, d in (("probe_person", "geometry"), ("probe_overhang", "hailo"),
                           ("probe_bin", "hailo"), ("probe_overhang", "geometry"))
              for s in seeds]
     n_bench = 12 if quick else 40
     stairs = simscenes.stair_cases(n_bench, seed=31)
     flats = simscenes.flat_cases(n_bench, seed=32)
-    bench_jobs = [(sc, h, p) for h in heights for p in pitches for sc in stairs + flats]
+    bench_jobs = [(sc, h, p, CAMERA) for h in heights for p in pitches for sc in stairs + flats]
     print(f"{len(jobs)} scenario runs and {len(bench_jobs)} stairs-bench walks...", flush=True)
     with Pool() as pool:
         runs = pool.map(run_one, jobs, chunksize=4)
@@ -350,7 +362,10 @@ def main() -> None:
     ap.add_argument("which", choices=["camera", "ultrasonic", "radar"])
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--heights", default="", help="lens heights in metres, e.g. 1.15,1.25")
+    ap.add_argument("--camera", default="imx219-120", choices=sorted(CAMERAS))
     a = ap.parse_args()
+    global CAMERA
+    CAMERA = a.camera
     if a.which == "camera":
         hs = [float(x) for x in a.heights.split(",") if x]
         camera_sweep(a.quick, hs or None, "camera" + ("_" + a.heights.replace(",", "_") if hs else ""))

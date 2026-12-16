@@ -75,7 +75,13 @@ class SceneBuilder:
             if fwd_raw > cc.max_range_m + 3.0:
                 continue
             x1, _, x2, _ = tr.det.box
-            tr.add_width(now, x2 - x1)
+            if x1 <= 3 or x2 >= self.W - 3:
+                # Cut off by the side of the picture: the box grows as more of the
+                # thing comes into view, not because it is getting closer, so it
+                # must not feed the looming estimate. Start afresh once it is whole.
+                tr.widths.clear()
+            else:
+                tr.add_width(now, x2 - x1)
             if is_max and tr.history:
                 # feet out of view: keep the last measured distance trend instead
                 fwd_raw = min(fwd_raw, tr.history[-1][1])

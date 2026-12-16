@@ -230,3 +230,17 @@ def test_walking_arms_do_not_trigger_rear_alerts_at_the_casing_mount():
     s = SimSession(sc, cfg, seed=1).run()
     ok, _, present = s.verdict()
     assert ok, present
+
+
+def test_person_stepping_in_from_the_side_edge_is_not_a_stop():
+    # A person 2.5 m ahead walks in from outside the picture. Their box grows as
+    # more of them comes into view; that must not read as rushing toward the user.
+    # A camera turned to portrait (narrow sideways view) shows this most clearly.
+    import copy
+    from soundvision.sim import scenarios
+    cfg = load_config(None)
+    cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg = 360, 640, 107.0
+    sc = copy.deepcopy(scenarios()["person_passing"])
+    s = SimSession(sc, cfg, seed=1).run()
+    ok, missing, present = s.verdict()
+    assert ok, (missing, present)
