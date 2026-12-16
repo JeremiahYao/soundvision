@@ -311,7 +311,7 @@ What it does:
 * **Code folder:** the app runs whatever SoundVision code is in the folder you
   pick. Edit the code, press **Reload code**, press **Play**, and you hear the
   change straight away. No restart.
-* **Scene:** pick one of the 29 scenarios and change it: walking speed, how far
+* **Scene:** pick one of the 30 scenarios and change it: walking speed, how far
   away the object starts, how fast it comes at you, how far to the side.
 * **Hardware tabs:** camera resolution and lens, camera height and tilt, chest
   bounce, ultrasonic beam and range, radar range and noise, Pi frame rate and
