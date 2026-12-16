@@ -96,7 +96,9 @@ class SimSession:
         pose = w.pose()
         frame = w.render(pose)
         if self.ultra is not None:
-            self.ultra.push(w.ultrasonic(), t=w.t)
+            m = w.ultrasonic()
+            if w.us_fresh:                      # the real sensor sends each reading once
+                self.ultra.push(m, t=w.t)
         if self.radar is not None:
             self.radar.push(w.radar_targets(), t=w.t)
         rel = w.depth_map() if self.depth is not None else None
@@ -154,7 +156,33 @@ class SimSession:
                           if a == b and tb - ta < 3.0})
         if repeats:
             present.append(f"repeated within 3 s: {repeats}")
+        if self.sc.stop_in_time:
+            late = self.stop_lateness()
+            if late is not None and late > 0.0:
+                missing.append(f"\"stop\" in time ({late:.2f} m late)")
         return (not missing and not present), missing, present
+
+    def stop_deadline(self) -> Tuple[float, float]:
+        """The distance by which the device's own rule says "stop" (alerts.urgent_*)
+        for this scenario's closing speed, and the allowance for the rule being
+        checked once per processed frame (one frame of closing, plus 2 cm of
+        sensor accuracy)."""
+        a = self.cfg.alerts
+        closing = self.sc.user_speed - min((o.v_forward for o in self.sc.objects), default=0.0)
+        if closing >= a.urgent_moving_mps:
+            need = closing * a.urgent_ttc_s
+        else:
+            need = min(a.urgent_distance_m, closing * a.urgent_ttc_s)
+        return need, closing / self.fps + 0.02
+
+    def stop_lateness(self) -> Optional[float]:
+        """How many metres too close the first "stop" came (<= 0: in time); None
+        if there was no "stop"."""
+        st = [m for m in self.metrics.stops if m.true_distance is not None]
+        if not st:
+            return None
+        need, allowance = self.stop_deadline()
+        return need - allowance - st[0].true_distance
 
     def close(self) -> None:
         self.pipe.close()
