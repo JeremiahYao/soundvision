@@ -431,10 +431,18 @@ tune after user testing:
   at 1.4 m/s. (It is not 1.2 m at 0.8 m/s: the 0.8 m limit applies too.) A
   person or bicycle the camera tracks in the path gets "stop" earlier as it
   closes faster (`alerts.urgent_blend_from_mps`): a person walking toward a
-  walking user (1.8 m/s together) at about 2.3-2.5 m. In the simulator (5
-  runs each at 0.6, 0.8, 1.0 and 1.4 m/s, both depth modes), every awning,
-  sign, branch, pole and glass door gets "stop" no later than one processed
-  frame after the 0.8 m point (at 0.67-1.02 m), with one exception below.
+  walking user (1.8 m/s together) at about 2.3-2.5 m, 1.3-1.4 s before
+  contact: still about 0.2 s later than the 1.5 s rule, because the camera's
+  speed estimate lags. In the simulator (5 runs each at 0.6, 0.8, 1.0 and
+  1.4 m/s, both depth modes), every awning, sign, branch, pole and glass door
+  gets "stop" no later than one processed frame after the 0.8 m point (at
+  0.73-1.02 m), with two exceptions: the high awning below, and the low
+  awning (bottom at 1.40 m), which stays in the beam and gets "stop" from its
+  echo at 0.74 m when walking at 0.6 m/s (0.1 s late) and, in 1 run of 5,
+  at 0.67 m at 1.4 m/s. The echo reads a few cm long for it and comes every
+  other frame. Raising the 0.8 m limit for echoes would fix that, but at
+  0.86 m a post 0.5 m beside the path gets "stop" again (10 of 10 runs at
+  1.0 m/s), so the limit stays.
 * **Forehead-height obstacles** (an awning, a low sign, a branch). The top
   edge of the ultrasonic beam passes under them about 1 m before the user
   reaches them. So something that was coming closer when it left the beam is
