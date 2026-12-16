@@ -261,7 +261,7 @@ python -m soundvision --video walk.mp4     # a video file
 python -m soundvision --replay recordings/2026-12-16_101500   # a walk recorded with --record
 python tools/check_hardware.py soak 1 --video walk.mp4        # the Pi checks, with fake sensors
 python tools/check_hardware.py radar 30 --laptop --log radar.csv
-python -m pytest                           # 215 tests (the 3 simulator app tests need Tk and a screen)
+python -m pytest                           # 302 tests (the 4 simulator app tests need Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
@@ -311,7 +311,7 @@ What it does:
 * **Code folder:** the app runs whatever SoundVision code is in the folder you
   pick. Edit the code, press **Reload code**, press **Play**, and you hear the
   change straight away. No restart.
-* **Scene:** pick one of the 30 scenarios and change it: walking speed, how far
+* **Scene:** pick one of the 38 scenarios and change it: walking speed, how far
   away the object starts, how fast it comes at you, how far to the side.
 * **Hardware tabs:** camera resolution and lens, camera height and tilt, chest
   bounce, ultrasonic beam and range, radar range and noise, Pi frame rate and
@@ -336,6 +336,60 @@ What it **can** check: geometry, timing, time to collision, alert wording,
 priorities and repeats. What it **cannot** check: how well YOLO detects real
 people, bikes and traffic lights in real light, glare, rain or at night. That
 needs real recordings and real testing.
+
+### Testing the exit check on photos
+
+Before the Pi arrives, the camera exit check (see "Forehead-height obstacles"
+under Known limits) can be tried on phone photos of real places. It is the
+check that decides whether a lost echo was a post beside the path (no "stop")
+or something at head height (keep "stop"), and so far it has only seen
+simulated pictures. Photos of places where it gets it wrong are the most
+useful thing the team can collect.
+
+What to photograph (several of each, in sun, shade and at dusk):
+
+* awnings and shop canopies over the walkway, including pale ones against a
+  bright sky and dark ones in deep shade;
+* hanging signs, especially narrow ones (20-30 cm) and ones next to a lamp
+  post;
+* branches across the path at head height, with the trunk beside the path;
+* covered-linkway posts and lamp posts 0.5-0.7 m beside the walking line,
+  with nothing overhead (these should get no "stop").
+
+How to take each photo:
+
+1. Hold the phone at your chest, at the height the device will be
+   worn (about 1.3 m from the ground; measure it once). Use portrait
+   orientation, back camera, no zoom (1x), no wide-angle or portrait mode.
+2. Tilt the top of the phone away from you so it looks about 16 degrees
+   down, like the device's camera. A spirit-level or angle app helps: on most
+   phones the screen then reads 74 degrees from horizontal. Write down the
+   angle if it is not 16.
+3. Stand on the walking line, facing along the path, where the echo would be
+   lost: about 1.0-1.2 m from an awning, sign or branch, about 0.9-1.3 m from
+   a post beside the path.
+4. With a tape measure, measure the straight-line distance from the phone's
+   lens to the nearest point of the thing (the lower front edge of the
+   awning, sign or branch; the nearest face of the post). Write it down next
+   to the photo's file name, with the phone height and angle.
+5. Look up the phone camera's field of view (the diagonal angle; about 75-80
+   degrees for most main cameras). The device's camera is 79 degrees
+   (`--fov 79`, the default).
+
+Then run, for each photo:
+
+```
+python tools/exit_check_photo.py awning1.jpg --range 1.1 --height 1.3 --tilt 16 --fov 77
+```
+
+It prints the decision ("KEEP STOP" or "post beside the path: no stop") and
+the two scores, and saves `awning1_exitcheck.jpg` with the strips it checked
+drawn on: post strips in green (a clear post), yellow (weak) or red (none);
+overhead pieces in blue, bright where an edge is strong enough to keep the
+"stop"; the best of each drawn thick. A wrong decision on an awning, sign or
+branch ("no stop") is a safety problem: send the photo, the marked copy and
+the measurements to whoever maintains `soundvision/exitcheck.py`. A wrong
+decision on a post ("KEEP STOP") is a false alarm, also worth sending.
 
 ## Settings
 
@@ -370,21 +424,51 @@ tune after user testing:
   (`corridor.stop_half_width_m`: half the shoulders plus 5 cm) gets a warning
   at most. An ultrasonic echo has no direction, so it always counts as straight
   ahead.
+* **When "stop" comes.** The rule (`alerts.urgent_*`): time to contact under
+  1.5 s, and either closing at 1.8 m/s or more, or 0.8 m away or less. For
+  something standing still that the user walks toward at 0.6-1.4 m/s, that
+  means at 0.8 m: 1.3 s before contact at 0.6 m/s, 1.0 s at 0.8 m/s, 0.57 s
+  at 1.4 m/s. (It is not 1.2 m at 0.8 m/s: the 0.8 m limit applies too.) A
+  person or bicycle the camera tracks in the path gets "stop" earlier as it
+  closes faster (`alerts.urgent_blend_from_mps`): a person walking toward a
+  walking user (1.8 m/s together) at about 2.3-2.5 m. In the simulator (5
+  runs each at 0.6, 0.8, 1.0 and 1.4 m/s, both depth modes), every awning,
+  sign, branch, pole and glass door gets "stop" no later than one processed
+  frame after the 0.8 m point (at 0.67-1.02 m), with one exception below.
 * **Forehead-height obstacles** (an awning, a low sign, a branch). The top
   edge of the ultrasonic beam passes under them about 1 m before the user
   reaches them. So something that was coming closer when it left the beam is
   kept for up to 1.5 s (`ultrasonic.hold_s`), moving closer at the walking
   speed (at least 0.8 m/s, `ultrasonic.hold_min_walk_mps`), and gets "stop".
+  The echo counts as lost at once when the reading becomes the ground echo,
+  when readings stop coming for 0.3 s (`ultrasonic.lost_after_s`; some
+  sensors send nothing when no echo comes back), or when a new echo is
+  clearly further away than the tracked one should be by now
+  (`ultrasonic.exit_jump_m`): a lamp post beside a sign, or the trunk of a
+  tree whose branch crosses the path, still echoes after the sign or branch
+  has left the beam. Each reading is used once, with its own time.
   The sensor can't tell whether it left the beam upward or sideways, so the
-  camera decides (`ultrasonic.exit_check`): if the picture shows a post
-  standing where it would leave the side of the beam, and no edge where an
-  awning would be, the hold is dropped. If the picture is dark, blurred or
-  unclear, the hold is kept ("stop"), because that is the safer mistake. In
+  camera decides (`ultrasonic.exit_check`), and only when the echo has
+  really gone (not when another echo carries on, such as the lamp post next
+  to a sign). The hold is dropped only for a clear post (an edge over at
+  least 70% of the post line) standing where it would leave the side of the
+  beam, with clearly no overhead edge: the overhead edge is looked for in
+  12 cm pieces across 0.9 m, and any piece with an edge over 30% of it keeps
+  the hold, so a 20 cm sign or a 5 cm branch is enough. An awning that shows
+  no edge (as bright as the sky, or dark in deep shadow) has no post either,
+  so it keeps "stop". If the picture is dark, blurred or unclear, the hold is
+  kept, because that is the safer mistake. To try the check on real photos,
+  see "Testing the exit check on photos" below. In
   `hailo` mode the depth map can also drop the hold, but only where the camera
   sees up to head height. This check is tuned on simulated pictures only:
   on the real device an awning with a faint edge next to a post or door
   frame could lose its "stop", and a post in front of a busy background could
   still get one. Test both (docs/first-pi-test.md).
+* **An awning just above head height (1.75 m) in `geometry` mode** gets
+  "stop" only when walking slowly (0.6-0.8 m/s). It is nearer than the ground
+  echo for only about 0.2 m of walking, so at 1 m/s and faster the sensor
+  gets at most one usable reading of it. `hailo` mode gets it at every speed
+  (at 0.86-1.02 m).
 * **Posts and door frames beside the path.** In the simulator (5 runs, both
   depth modes): posts 0.9 m or more beside the walking line (centre to
   centre) and the posts of a covered linkway walked along the middle get no
@@ -394,9 +478,6 @@ tune after user testing:
   is within about 10 cm of the shoulder still gets "stop", from the echo
   while it is in the beam: the software can't tell it from a glass door
   in its frame (scenario glass_door_framed), which must get "stop".
-* **A sign right next to a lamp post** gets "stop" later (about 0.5 m away
-  instead of 0.7 m): the lamp post keeps echoing after the sign has left the
-  beam (scenario sign_by_lamppost).
 * **1 GB of RAM is untested.** To save memory, the voice unloads after 60 s
   unused (saved phrases such as "stop" still play; a new phrase reloads it,
   about a second's delay), and `install.sh` turns on compressed memory (zram).
@@ -489,7 +570,7 @@ soundvision/
   hud.py            debug window
 simulator.py        starts the simulator app (run_simulator.bat / .sh)
 tools/              check_hardware.py, calibrate_camera.py, make_demo.py, bench_modules.py,
-                    sweep_mount.py, radar_report.py, replay_to_test.py
+                    exit_check_photo.py, sweep_mount.py, radar_report.py, replay_to_test.py
 docs/               first-pi-test.md: the first day's checks on the Pi
 casing/             3D-printed casing: STL files to print, STEP, drawing, and the
                     build123d source with fit checks (see casing/README.md)

@@ -55,6 +55,24 @@ class AlertEngine:
         self._last_info_text: Dict[str, str] = {}
 
     # -- wording -------------------------------------------------------------
+    def urgent_distance(self, o: Obstacle) -> float:
+        """How close something closing in may come before "stop" (with ttc below
+        urgent_ttc_s). urgent_distance_m, except for something the camera
+        tracks in the path (a person, a bicycle) closing faster than
+        urgent_blend_from_mps: then it grows smoothly toward closing x
+        urgent_ttc_s, reached at urgent_moving_mps. Without this, a person
+        walking toward the user at 1.79 m/s combined got "stop" only at 0.8 m
+        (0.45 s before contact) and at 1.8 m/s at 2.7 m. Ultrasonic echoes
+        keep urgent_distance_m: their direction is unknown, and a post beside
+        the path echoes from about 0.9 m."""
+        a = self.a
+        lo = a.urgent_blend_from_mps
+        if o.source != "camera" or o.closing_mps <= lo or a.urgent_moving_mps <= lo:
+            return a.urgent_distance_m
+        k = clamp((o.closing_mps - lo) / (a.urgent_moving_mps - lo), 0.0, 1.0)
+        far = max(a.urgent_distance_m, o.closing_mps * a.urgent_ttc_s)
+        return a.urgent_distance_m + k * (far - a.urgent_distance_m)
+
     def distance_words(self, o: Obstacle) -> str:
         d = o.forward_m
         if self.a.distance_style != "metres" and o.closing_mps >= self.a.urgent_moving_mps \
@@ -141,7 +159,7 @@ class AlertEngine:
             if o.clearance_m is not None and o.clearance_m >= stop_hw:
                 continue        # beside the path (a post, a door frame): a warning, never "stop"
             fast = o.closing_mps >= self.a.urgent_moving_mps
-            close = o.forward_m <= self.a.urgent_distance_m and o.closing_mps > 0.2
+            close = o.forward_m <= self.urgent_distance(o) and o.closing_mps > 0.2
             if o.ttc_s <= self.a.urgent_ttc_s and (fast or close):
                 key = "urgent:" + o.key
                 # one "stop" is enough: no second one for a few seconds, whatever triggered it

@@ -26,7 +26,9 @@ jobs:
       - name: pyflakes
         run: pyflakes soundvision tools tests
       - name: Tests
-        run: xvfb-run -a python -m pytest -q
+        # -X faulthandler: if Python crashes (e.g. at shutdown), print where
+        # every thread was, so the cause shows in the log.
+        run: xvfb-run -a python -X faulthandler -m pytest -q
       - name: Every simulated scenario, default settings
         run: python -m soundvision --sim all --config none
       - name: Every simulated scenario, config.yaml

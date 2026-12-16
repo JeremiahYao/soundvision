@@ -39,6 +39,9 @@ class SimSpecs:
     ultra_period_s: float = 0.1
     ultra_max_m: float = 4.5
     ultra_bob_m: float = 0.02          # the chest moves up and down about 2 cm while walking
+    # Some ultrasonic sensors send nothing at all when no echo comes back
+    # (soft ground, nothing in range) instead of the ground echo.
+    ultra_silent_without_echo: bool = False
     # HLK-LD2450: about 10 frames/s, +-60 deg wide, about 0.15 m accuracy.
     radar_period_s: float = 0.1
     radar_half_fov_deg: float = 60.0
@@ -112,12 +115,18 @@ class Scenario:
     # edges, kerbs), at these distances left (-) or right (+) of the walking line.
     path_lines: List[float] = field(default_factory=list)
     dark: bool = False
+    # Colour (BGR) of what is seen above the horizon: sky by default; a dark
+    # arcade or shop front for things in deep shadow.
+    sky: Optional[Tuple[int, int, int]] = None
     pitch_deg: float = 16.0                  # camera tilt (the casing: 16 deg)
     bounce_deg: float = 1.5                  # chest bounce while walking
     events: List[Tuple[float, Callable[["SimWorld"], None]]] = field(default_factory=list)
     expect: List[str] = field(default_factory=list)       # phrases that must be heard
     expect_depth: List[str] = field(default_factory=list) # extra phrases in depth mode only
     forbid: List[str] = field(default_factory=list)       # phrases that must not be heard
+    # The first "stop" must come no later than the device's own rule allows
+    # (alerts.urgent_ttc_s / urgent_distance_m, see SimSession.stop_deadline).
+    stop_in_time: bool = False
 
 
 class SimWorld:
@@ -134,6 +143,7 @@ class SimWorld:
         self._events = sorted(scenario.events, key=lambda e: e[0])
         self._det_queue: List[List[Detection]] = []
         self._us_next, self._us_value = 0.0, None
+        self.us_fresh = False             # did the last ultrasonic() call make a new reading?
         self._radar_next, self._radar_value = 0.0, []
 
     def pose(self) -> Pose:
@@ -208,6 +218,8 @@ class SimWorld:
         self.ground.set_pose(pose)
         W, H = self.cam.width, self.cam.height
         sky, road = (150, 140, 130), (95, 95, 95)
+        if self.sc.sky is not None:
+            sky = self.sc.sky
         if self.sc.dark:
             sky, road = (4, 4, 4), (3, 3, 3)
         img = np.zeros((H, W, 3), np.uint8)
@@ -362,9 +374,11 @@ class SimWorld:
     def ultrasonic(self) -> Optional[float]:
         """A02YYUW reading: nearest thing inside the beam cone (glass included),
         else the echo off the ground, else an out-of-range value. ~10 per second."""
+        self.us_fresh = False
         if self.t < self._us_next and self._us_value is not None:
             return self._us_value
         self._us_next = self.t + self.specs.ultra_period_s
+        self.us_fresh = True
         # the sensor sits below the camera lens in the casing, and bobs up and
         # down with the chest while walking
         h = self.cfg.mount.camera_height_m - self.cfg.ultrasonic.below_camera_m
@@ -379,6 +393,9 @@ class SimWorld:
             r = self._echo_range(o, h, axis, beam)
             if r is not None and (best is None or r < best):
                 best = r
+        if best is None and self.specs.ultra_silent_without_echo:
+            self.us_fresh = False                            # nothing sent
+            return self._us_value
         if best is None:
             low_edge = axis + beam
             if low_edge > math.radians(2.0):
@@ -548,7 +565,18 @@ def scenarios() -> Dict[str, Scenario]:
                  expect=["obstacle", "stop"]),
     ]
     s += _side_post_scenarios()
+    for sc in s:
+        if sc.name in STOP_IN_TIME:
+            sc.stop_in_time = True
     return {sc.name: sc for sc in s}
+
+
+# Scenarios whose "stop" is checked for timing: things a cane misses or that the
+# camera can't see, which the ultrasonic sensor (and the hold) must catch in time.
+STOP_IN_TIME = {"glass_door", "glass_door_framed", "pole_in_path", "awning", "awning_low", "awning_high",
+                "sign_narrow", "awning_with_pillars", "sign_by_lamppost", "awning_over_tactile_strip",
+                "branch_over_path", "sign_020", "sign_030", "sign_020_by_lamppost", "awning_like_sky",
+                "awning_in_shadow"}
 
 
 POST_W = 0.15          # square linkway post / door frame, 15 cm across
@@ -629,9 +657,57 @@ def _side_post_scenarios() -> List["Scenario"]:
                  objects=[SimObject(None, 4.5, 0.0, width=0.4, height=0.4, bottom=1.62, colour=(40, 90, 200))],
                  expect=["obstacle", "stop"]),
     ]
+    out += _head_height_scenarios()
     for lat in (0.5, 0.7, 0.9, 1.2):
         out.append(Scenario(f"post_beside_{int(round(lat * 100)):03d}",
                             f"A single post (centre) {lat:.1f} m to the right of the walking line. "
                             "No \"stop\"" + (", and if possible no warning." if lat >= 0.8 else "."),
                             duration=5.5, user_speed=1.0, objects=[_post(5.0, lat)], forbid=["stop"]))
     return out
+
+
+SKY = (150, 140, 130)  # the simulator's default sky colour (BGR)
+
+
+def _sign(forward: float, width: float, colour=(40, 90, 200)) -> "SimObject":
+    """A hanging sign at forehead height (bottom 1.62 m, 0.3 m tall)."""
+    return SimObject(None, forward, 0.0, width=width, height=0.3, bottom=1.62, colour=colour)
+
+
+def _head_height_scenarios() -> List["Scenario"]:
+    """Things a cane misses that must get "stop" in time, and things that try to
+    fool the camera check that drops the ultrasonic hold (exitcheck.py)."""
+    lamp = _post(4.6, 0.6, height=4.0, width=0.12)
+    return [
+        Scenario("pole_in_path", "A pole (10 cm) in the middle of the path, which YOLO does not know: "
+                 "\"stop\" in time.",
+                 duration=6.5, user_speed=0.8, objects=[_post(5.0, 0.0, width=0.10)],
+                 expect=["obstacle", "stop"]),
+        Scenario("person_walking_toward", "A person walks toward the user at 1 m/s while the user "
+                 "walks at 0.8 m/s: \"stop\" in time.",
+                 duration=4.0, user_speed=0.8, objects=[SimObject(0, 9.0, 0.1, v_forward=-1.0)],
+                 expect=["person ahead", "stop"]),
+        Scenario("branch_over_path", "A tree branch (7 cm thick) across the path at forehead height "
+                 "(bottom 1.62 m), its trunk 0.6 m beside the walking line: \"stop\".",
+                 duration=6.5, user_speed=0.8,
+                 objects=[SimObject(None, 4.5, 0.0, width=2.4, height=0.07, bottom=1.62, colour=(40, 60, 80)),
+                          SimObject(None, 4.5, 0.6 + 0.15, width=0.3, height=4.0, colour=(45, 70, 95))],
+                 expect=["obstacle", "stop"]),
+        Scenario("sign_020", "A hanging sign only 0.2 m wide at forehead height: \"stop\".",
+                 duration=6.5, user_speed=0.8, objects=[_sign(4.5, 0.2)], expect=["obstacle", "stop"]),
+        Scenario("sign_030", "A hanging sign 0.3 m wide at forehead height: \"stop\".",
+                 duration=6.5, user_speed=0.8, objects=[_sign(4.5, 0.3)], expect=["obstacle", "stop"]),
+        Scenario("sign_020_by_lamppost", "A hanging sign 0.2 m wide at forehead height with a lamp post "
+                 "0.6 m to its right: \"stop\".",
+                 duration=6.5, user_speed=0.8, objects=[_sign(4.5, 0.2), lamp], expect=["obstacle", "stop"]),
+        Scenario("awning_like_sky", "An awning edge at forehead height exactly as bright as the sky "
+                 "behind it (no visible edge): \"stop\".",
+                 duration=6.5, user_speed=0.8,
+                 objects=[SimObject(None, 4.5, 0.0, width=1.2, height=0.4, bottom=1.62, colour=SKY)],
+                 expect=["obstacle", "stop"]),
+        Scenario("awning_in_shadow", "A dark awning at forehead height in deep shadow, in front of a "
+                 "dark arcade (no visible edge): \"stop\".",
+                 duration=6.5, user_speed=0.8, sky=(28, 28, 30),
+                 objects=[SimObject(None, 4.5, 0.0, width=1.2, height=0.4, bottom=1.62, colour=(26, 26, 28))],
+                 expect=["obstacle", "stop"]),
+    ]

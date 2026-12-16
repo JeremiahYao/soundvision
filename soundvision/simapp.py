@@ -118,6 +118,9 @@ class App:
         self.stop_flag = threading.Event()
         self.pause_flag = threading.Event()
         self.speech = None
+        # Loads the voice and looks for a sound card (PortAudio) in the
+        # background; close() waits for it (see close()).
+        self._speech_thread: Optional[threading.Thread] = None
         self.photo = None
         # The repo's config.yaml: what "Reset to v1" goes back to.
         self.v1_config: Optional[Path] = APP_DIR / "config.yaml" if (APP_DIR / "config.yaml").exists() else None
@@ -133,7 +136,7 @@ class App:
         root.after(30, self.poll)
         self.log(f"Code: {self.code.folder}", "SYSTEM")
         self.log("Press Play to run the scene live. Settings apply from the next Play.", "SYSTEM")
-        threading.Thread(target=self._init_speech, daemon=True).start()
+        self._start_speech()
 
     # ------------------------------------------------------------------ layout
     def _build(self) -> None:
@@ -473,7 +476,7 @@ class App:
             self.scenario_var.set(names[0])
         self.on_scenario()
         self.speech = None
-        threading.Thread(target=self._init_speech, daemon=True).start()
+        self._start_speech()
         self.log(f"Loaded code from {self.code.folder}", "SYSTEM")
 
     # ------------------------------------------------------------------ speech
@@ -482,6 +485,25 @@ class App:
             cfg.audio.voice_path = str(APP_DIR / cfg.audio.voice_path)
             cfg.audio.cache_dir = str(APP_DIR / cfg.audio.cache_dir)
         return self.code.recording.OfflineAudio(cfg.audio, self.code.viz.SR, speech=self.speech)
+
+    def _start_speech(self) -> None:
+        if self._speech_thread is not None and self._speech_thread.is_alive():
+            self._speech_thread.join(timeout=10.0)
+        self._speech_thread = threading.Thread(target=self._init_speech, name="speech-init", daemon=True)
+        self._speech_thread.start()
+
+    def close(self) -> None:
+        """Stop the scene and wait for background work before the window goes.
+        Python killing a thread that is inside the sound library (PortAudio
+        looking for sound cards) or the speech engine at exit can crash it
+        ("Segmentation fault" after the tests had passed, on CI)."""
+        self.stop()
+        for th in (self._speech_thread, self.runner):
+            if th is not None and th.is_alive():
+                th.join(timeout=10.0)
+        th = getattr(self, "_prewarm_thread", None)
+        if th is not None and th.is_alive():
+            th.join(timeout=30.0)
 
     def _init_speech(self) -> None:
         cfg = self.code.config.load_config(None, SIM_OVERRIDES)
@@ -495,7 +517,7 @@ class App:
             self.messages.put(("status", f"Speech: {name or 'none (captions only)'}   |   "
                                          f"Sound output: {'yes' if _sounddevice() else 'no (pip install sounddevice)'}"))
             if sc.available:
-                sc.prewarm(tts.common_phrases())
+                self._prewarm_thread = sc.prewarm(tts.common_phrases())
         except Exception as exc:
             self.messages.put(("log", (f"Speech not available: {exc}", "FAIL")))
 
@@ -751,7 +773,13 @@ def _sounddevice():
 
 def main(folder: Optional[str] = None) -> None:
     root = tk.Tk()
-    App(root, Path(folder) if folder else APP_DIR)
+    app = App(root, Path(folder) if folder else APP_DIR)
+
+    def on_close():
+        app.close()
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
     root.mainloop()
 
 
