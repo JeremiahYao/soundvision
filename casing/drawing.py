@@ -182,10 +182,12 @@ def main():
         y -= 0.027
     y -= 0.02
     ax.text(0, y, "Sizes", fontsize=12, weight="bold", va="top")
+    pod_bb = B.radar_pod()[0].bounding_box()
     y -= 0.035
     for line in [f"Case body {B.OUT_W:.0f} wide x {B.OUT_H:.0f} tall x {B.Y_FRONT + B.BACK_T:.0f} deep",
                  f"With the ultrasonic and mount: {bb.size.X:.0f} x {bb.size.Z:.0f} x {bb.size.Y:.0f}",
-                 "Radar pod: 62 x 19 x 15 (+ 8 mm strap tunnel); straps up to 40 mm",
+                 f"Radar pod: {pod_bb.size.X:.0f} x {pod_bb.size.Z:.0f} x {pod_bb.size.Y:.0f} (+ 8 mm strap tunnel); straps up to 40 mm",
+                 f"Inside: {B.WIRE_ROOM:.0f} mm extra depth for wire loops and the camera ribbon fold",
                  "Camera window: lens on the front, 9.2 mm hole, chamfered to 15 mm",
                  f"Ultrasonic: aimed {B.US_TILT:g}° above the camera = {16 - B.US_TILT:g}° below level when worn at 16°",
                  "Radar: aimed 5° above the strap plate's normal"]:
@@ -194,9 +196,10 @@ def main():
     y -= 0.02
     ax.text(0, y, "Check before printing everything", fontsize=12, weight="bold", va="top")
     y -= 0.035
-    for line in ["Measure the A02YYUW (body 63.3 x 29.5 x 12.6 assumed) and the",
-                 "LD2450 (44 x 15 assumed). Print the GoPro adapter first to test",
-                 "the fit on the harness buckle.",
+    for line in ["Measure the lab buttons (12 x 12 mm switches assumed): if they're",
+                 "different, the shell and caps change. Measure the A02YYUW (body",
+                 "63.3 x 29.5 x 12.6 assumed) and the LD2450 (44 x 15 assumed).",
+                 "Print the GoPro adapter first to test the fit on the harness buckle.",
                  "Source: casing/build_casing.py (build123d); change a number, rebuild."]:
         ax.text(0.0, y, line, fontsize=9.5, va="top", color="#333")
         y -= 0.027

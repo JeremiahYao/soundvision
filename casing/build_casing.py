@@ -51,7 +51,8 @@ CORNER_R = 6.0      # rounding of the unit's outside corners
 # Inside of the chest unit, in board coordinates (see the docstring).
 CAV_BX = (-7.0, 93.0)    # left: PCIe ribbon loop + microSD; right: room for screw columns
 CAV_BY = (-4.0, 62.0)    # top: USB-C/HDMI; bottom: screw columns under the USB ports
-CAV_Y = 38.0             # inside depth, back plate to front wall
+CAV_Y = 44.0             # inside depth, back plate to front wall (38 + 6 mm for wire loops)
+WIRE_ROOM = CAV_Y - 38.0  # extra depth added for over-long wires and the camera ribbon fold
 BX_C = (CAV_BX[0] + CAV_BX[1]) / 2   # 43.0
 BY_C = (CAV_BY[0] + CAV_BY[1]) / 2   # 29.0
 CAV_W = CAV_BX[1] - CAV_BX[0]        # 100
@@ -83,7 +84,7 @@ HAT_Y1 = HAT_Y0 + HAT_T              # 23.7
 HAT_PARTS_H = 1.2                    # passives on the HAT (CHECK)
 HAILO_H = 2.55                       # Hailo-8L package with its lid
 HAILO_BOX = (21.0, 38.0, 18.0, 35.0)  # bx0, bx1, by0, by1 (CHECK, from the brief)
-GPIO_WIRE_H = 12.0       # room above the HAT for wires soldered/plugged on the header
+GPIO_WIRE_H = 18.0       # room above the HAT for wires soldered on the header, with loops
 
 # ---------------------------------------------------------------- camera (CM3 Wide)
 CAM_C = (72.0, 12.0)     # board centre in board coords (bx, by)
@@ -107,7 +108,7 @@ IMU_FRAME_H = 2.5
 SW = 12.0                # MJTP1212A body
 SW_BODY_H = 4.0
 BTN_BX = (24.0, 44.0)    # round, square
-BTN_Y = 31.4             # centre of the switch along Y (front part of the top wall)
+BTN_Y = 31.4 + WIRE_ROOM  # centre of the switch along Y (front part of the top wall)
 CAP_D = 10.0             # round cap / square cap side
 CAP_FLANGE = 13.0
 CAP_FLANGE_T = 1.2
@@ -140,14 +141,14 @@ US_BACK = 3.0
 US_PLATE_T = 3.0
 US_LEN = 90.0            # cradle length along X
 US_SCREW_X = 32.0
-US_SCREW_Y = 20.0        # cradle screws, y position
+US_SCREW_Y = 20.0 + WIRE_ROOM  # cradle screws, y position
 
 # ---------------------------------------------------------------- radar pod (LD2450)
 RD_BOARD = (44.0, 15.0, 1.0)   # X, Z, thickness
 RD_FRONT = 1.2           # plastic in front of the antennas (fine for 24 GHz)
 RD_WALL = 1.6
 RD_GAP = 1.0             # air between radome and antennas
-RD_BACK_ROOM = 10.0      # components, connector and wire bend behind the board
+RD_BACK_ROOM = 13.0      # components, connector and a loose wire bend behind the board
 RD_WEDGE = 5.0           # aim above the strap plate's normal (CHECK on the wearer)
 RD_STRAP = (42.0, 4.0)   # strap tunnel: width, thickness (straps up to 40 mm)
 
@@ -339,7 +340,7 @@ def chest_shell():
         shell -= box(ux(bx) - 1.2, ux(bx) + 1.2, 4.0, 14.0, zb_out - 1, zb_in + 1)
     for sx in (-US_SCREW_X, US_SCREW_X):
         shell -= cyl_z(sx, US_SCREW_Y, zb_out - 1, zb_in + 1, 3.4)
-    shell -= box(-7.0, 7.0, 29.5, 37.5, zb_out - 1, zb_in + 1)
+    shell -= box(-7.0, 7.0, 29.5 + WIRE_ROOM, 37.5 + WIRE_ROOM, zb_out - 1, zb_in + 1)
     return shell
 
 
@@ -446,7 +447,8 @@ def ultrasonic_cradle():
     part -= profile_yz(notch, -7.0, 7.0 + (y1 - y0) / 2 + 1) & roof
     # cable channel up through the web and plate into the unit; its far end is a
     # 45 deg gable so it prints standing up without a bridge
-    gable = Polygon((-7.0, 29.5), (7.0, 29.5), (11.75, 34.25), (7.0, 39.0), (-7.0, 39.0), align=None)
+    w0, w1 = 29.5 + WIRE_ROOM, 39.0 + WIRE_ROOM
+    gable = Polygon((-7.0, w0), (7.0, w0), (11.75, (w0 + w1) / 2), (7.0, w1), (-7.0, w1), align=None)
     part -= Pos(0, 0, z_pb - 12.0) * extrude(gable, z_pt + 1 - (z_pb - 12.0), dir=(0, 0, 1))
 
     # tab slots through the back plate (M3 + nut, any hole spacing 67-82 mm)

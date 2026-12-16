@@ -30,7 +30,7 @@ python casing/drawing.py
 
 | Part | Qty | Lay on the bed | Notes |
 |---|---|---|---|
-| `chest_shell` | 1 | front face down | 104 x 70 x 40 mm, the biggest print |
+| `chest_shell` | 1 | front face down | 104 x 70 x 46 mm, the biggest print |
 | `chest_back` | 1 | outside face down | Pi stack screws to it |
 | `ultrasonic_cradle` | 1 | standing on one end | use a brim, it's 90 mm tall |
 | `gopro_adapter` | 1 | base down | print this first and test it on the harness buckle |
@@ -39,7 +39,7 @@ python casing/drawing.py
 | `radar_lid` | 1 | standing on its long edge | use a brim; the arrow on it points up when worn |
 
 All parts print without supports. Settings: PLA, 0.2 mm layers, 4 walls, 25%
-infill. About 110 g of filament in total.
+infill. About 120 g of filament in total.
 
 **Colour:** a light colour (white or light grey). PLA starts to soften at
 about 55-60 °C, and a dark case in the Singapore sun gets much hotter than a
@@ -128,10 +128,11 @@ These sizes weren't on a drawing; measure them before printing everything
 * **Buttons**: the holder is for 12 x 12 mm switches like the MJTP1212A. If the
   lab's buttons are a different size, change `SW`, `SW_BODY_H` and
   `ACTUATOR_H` before printing the shell.
-* **GPIO wires**: there is 14.3 mm between the top of the AI HAT+ and the front
-  wall (`GPIO_WIRE_H` reserves 12 mm). Wires soldered onto the GPIO pins fit.
-  Plugged jumper wires don't: the plug alone is 14 mm long. **We solder them.**
-  (To use jumper wires instead, set `CAV_Y = 48.0`: the case gets 10 mm deeper.)
+* **GPIO wires**: there is 20.3 mm between the top of the AI HAT+ and the front
+  wall (`GPIO_WIRE_H` reserves 18 mm of it). Wires soldered onto the GPIO pins
+  fit with room for loops. Plugged jumper wires are too tight: the plug alone is
+  14 mm long before the wire bends. **We solder them.** (To use jumper wires
+  instead, set `CAV_Y = 48.0`: the case gets 4 mm deeper again.)
 * **Radome**: the radar looks through 1.2 mm of plastic. Compare its range with
   and without the pod on the first test.
 
@@ -140,15 +141,24 @@ the big opening on the wearer's right); "TOP" and an arrow are engraved on its
 outside. The microSD card can only be swapped with the back plate off; the AI HAT+ is rated
 for 0-50 °C around it, so for outdoor trials in strong sun PETG is safer than
 PLA, and the top vents make the case splash-prone, not rainproof. Print time at
-0.2 mm layers, 4 walls and 25 % infill is about 13 h 40 min in total on a
-standard-speed printer (PrusaSlicer defaults); the shell alone is about
-6 h 20 min. Give the radar lid a brim.
+0.2 mm layers, 4 walls and 25 % infill was about 13 h 40 min in total on a
+standard-speed printer (PrusaSlicer defaults), with the shell about 6 h 20 min;
+the shell is now 6 mm taller, so expect roughly 14-15 h in total (slice it to
+check). Give the radar lid a brim.
+
+Room for wires: the inside is 6 mm deeper than the parts need (`WIRE_ROOM` in
+`build_casing.py`), and the fit check keeps 18 mm above the AI HAT+ free for
+the wires soldered to the GPIO pins. Loops of spare wire and the folded 20 cm
+camera ribbon go in that space, between the AI HAT+ and the front wall. Tie the
+loops with a small cable tie so they stay away from the edge of the AI HAT+,
+where the cooler's fan draws air. The radar pod has 13 mm behind the board for
+its connector and a loose bend in the wires.
 
 ## What the checks cover
 
 `check_fit.py` builds simple models of the Pi 5 (ports and heights from the
 official drawing and STEP), the Active Cooler, the AI HAT+ (Hailo chip,
-parts, and 12 mm for wires on the GPIO pins), the camera, ultrasonic, IMU and
+parts, and 18 mm for wires and loops on the GPIO pins), the camera, ultrasonic, IMU and
 switches, then confirms that:
 
 * no printed part overlaps any component;
