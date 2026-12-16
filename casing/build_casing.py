@@ -131,7 +131,9 @@ US_W = 29.46             # face height
 US_T = 12.64             # body thickness behind the face
 US_PROUD = 5.5           # transducers stand proud of the face
 US_TABS = 84.14          # length over the mounting tabs
-US_TILT = 21.0           # beam above the camera axis (5 deg above horizontal at 16 deg)
+US_TILT = 5.0            # beam above the camera axis (11 deg below horizontal at 16 deg).
+                         # Aimed higher, it reports door frames and walkway roofs as obstacles
+                         # (sim scenarios doorway, covered_walkway).
 US_CLR = 0.25
 US_RAIL = 2.5
 US_BACK = 3.0
@@ -402,7 +404,7 @@ def _hexagon(af):
 
 
 def ultrasonic_cradle():
-    """Holds the A02YYUW under the unit, aimed 21 deg above the camera.
+    """Holds the A02YYUW under the unit, aimed US_TILT deg above the camera.
     Print it standing on one end (the long axis vertical), no supports."""
     p = us_point
     cl, rl, bk = US_CLR, US_RAIL, US_BACK

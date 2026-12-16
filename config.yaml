@@ -24,8 +24,8 @@ depth:
 ultrasonic:
   enabled: true
   port: /dev/ttyAMA0           # GPIO 14/15 (pins 8/10)
-  mount_pitch_deg: -21.0       # beam angle relative to the camera (- = up): the casing aims it 21 deg above
-                               # the camera, i.e. 5 deg above horizontal with the camera at 16 deg
+  mount_pitch_deg: -5.0        # beam angle relative to the camera (- = up): the casing aims it 5 deg above
+                               # the camera, i.e. 11 deg below horizontal with the camera at 16 deg
   half_beam_deg: 30.0          # A02YYUW: 60 deg sensing angle
 
 radar:

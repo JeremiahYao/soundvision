@@ -144,12 +144,13 @@ Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
      were chosen): camera on its side, **16 deg below horizontal** when standing
      straight (adjust the harness mount until `check_hardware.py imu` reads
      16, within 1 deg: 15-17 deg works for every body height tested),
-     ultrasonic beam **21 deg above the camera** (5 deg above horizontal), and
+     ultrasonic beam **5 deg above the camera** (11 deg below horizontal), and
      the rear radar pod **just below the base of the neck, aimed 5 deg up**.
-     Aimed level, the ultrasonic's 60 deg beam meets the ground at about 2.6 m;
-     aimed 5 deg up, at about 3.1 m, so it can warn about glass and poles from
-     about 2.7 m. If you mount it differently, set `ultrasonic.mount_pitch_deg`
-     to its angle relative to the camera.
+     The ultrasonic then warns about glass, poles and overhangs from about
+     1.5 m. Aimed higher it would reach further (2.7 m at 5 deg above
+     horizontal) but it also hears door frames and walkway roofs, and the
+     doorway and covered_walkway scenarios fail. If you mount it differently,
+     set `ultrasonic.mount_pitch_deg` to its angle relative to the camera.
 5. Optional, but better distances near the picture edges:
    `tools/calibrate_camera.py --square-mm 25` with a printed chessboard.
 

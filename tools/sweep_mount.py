@@ -254,8 +254,11 @@ def ultrasonic_sweep(quick: bool = False, camera_pitch: float = 17.0, height: fl
     axes = [-20, -15, -10, -5, 0, 5, 10, 15] if not quick else [-10, 0, 10]
     seeds = [1, 2] if not quick else [1]
     probes = ["probe_overhang", "probe_bin", "probe_pole", "probe_glass"]
+    # glass_door must warn; doorway and covered_walkway must stay quiet (an
+    # upward beam hears door frames and roof beams).
+    checks = ["glass_door", "doorway", "covered_walkway"]
     jobs = [(n, height, camera_pitch, "geometry", s, a - camera_pitch, CAMERA)
-            for a in axes for n in probes + ["glass_door"] for s in seeds]
+            for a in axes for n in probes + checks for s in seeds]
     print(f"{len(jobs)} runs...", flush=True)
     with Pool() as pool:
         runs = pool.map(run_one, jobs, chunksize=2)
@@ -275,8 +278,9 @@ def ultrasonic_sweep(quick: bool = False, camera_pitch: float = 17.0, height: fl
             rows = [r for r in mine if r["name"] == n]
             row[n.replace("probe_", "") + "_from_m"] = med(rows, "us_first_m")
             row[n.replace("probe_", "") + "_to_m"] = med(rows, "us_last_m")
-        gd = [r for r in mine if r["name"] == "glass_door"]
-        row["glass_door_scenario"] = f"{sum(r['ok'] for r in gd)}/{len(gd)}"
+        for n in checks:
+            gd = [r for r in mine if r["name"] == n]
+            row[f"{n}_scenario"] = f"{sum(r['ok'] for r in gd)}/{len(gd)}"
         table.append(row)
         print(json.dumps(row), flush=True)
     OUT.mkdir(exist_ok=True)

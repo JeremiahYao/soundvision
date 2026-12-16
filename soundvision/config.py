@@ -126,9 +126,11 @@ class UltrasonicConfig:
     min_m: float = 0.25
     max_m: float = 4.5
     # Mount angle relative to the camera, degrees down (- = up). The casing aims
-    # the beam 21 deg above the camera, i.e. 5 deg above horizontal when the camera
-    # is at 16 deg (tools/sweep_mount.py ultrasonic). 0 = same direction as the camera.
-    mount_pitch_deg: float = -21.0
+    # the beam 5 deg above the camera, i.e. 11 deg below horizontal when the camera
+    # is at 16 deg (tools/sweep_mount.py ultrasonic). Aimed higher, it reaches
+    # further but reports door frames and walkway roofs as obstacles (scenarios
+    # doorway and covered_walkway). 0 = same direction as the camera.
+    mount_pitch_deg: float = -5.0
     # Half the beam width (A02YYUW datasheet: 60 deg sensing angle); used to
     # ignore echoes from the ground.
     half_beam_deg: float = 30.0

@@ -97,7 +97,7 @@ def main():
     ax.annotate("camera (on its side)", xy=q, xytext=(q[0] + 150, q[1] + 190), fontsize=9,
                 arrowprops=dict(arrowstyle="->", color="#444"), color="#222")
     q = px(0, -55, 0, zc)
-    ax.annotate("ultrasonic, 21° above the camera", xy=q, xytext=(q[0] - 300, q[1] + 230), fontsize=9,
+    ax.annotate(f"ultrasonic, {B.US_TILT:g}° above the camera", xy=q, xytext=(q[0] - 300, q[1] + 230), fontsize=9,
                 arrowprops=dict(arrowstyle="->", color="#444"), color="#222")
 
     ax = fig.add_subplot(gs[0, 1])
@@ -116,7 +116,7 @@ def main():
     q0 = px(yu, zu, yc, zc)
     q1 = px(yu + 18 * math.cos(a), zu + 18 * math.sin(a), yc, zc)
     ax.annotate("", xy=q1, xytext=q0, arrowprops=dict(arrowstyle="->", color="#b91c1c", lw=1.4))
-    ax.annotate("ultrasonic beam:\n21° above the camera axis", xy=q1, xytext=(W - 40, H - 120), color="#b91c1c",
+    ax.annotate(f"ultrasonic beam:\n{B.US_TILT:g}° above the camera axis", xy=q1, xytext=(W - 40, H - 120), color="#b91c1c",
                 fontsize=9, ha="right", arrowprops=dict(arrowstyle="-", color="#b91c1c", lw=0.6))
     q = px(-14, B.GP_Z, yc, zc)
     ax.annotate("GoPro-style mount\n(M5 thumbscrew):\ntilt the unit to 16° down", xy=q,
@@ -187,7 +187,7 @@ def main():
                  f"With the ultrasonic and mount: {bb.size.X:.0f} x {bb.size.Z:.0f} x {bb.size.Y:.0f}",
                  "Radar pod: 62 x 19 x 15 (+ 8 mm strap tunnel); straps up to 40 mm",
                  "Camera window: lens on the front, 9.2 mm hole, chamfered to 15 mm",
-                 "Ultrasonic: aimed 21° above the camera = 5° above level when worn at 16°",
+                 f"Ultrasonic: aimed {B.US_TILT:g}° above the camera = {16 - B.US_TILT:g}° below level when worn at 16°",
                  "Radar: aimed 5° above the strap plate's normal"]:
         ax.text(0.0, y, line, fontsize=9.5, va="top")
         y -= 0.027

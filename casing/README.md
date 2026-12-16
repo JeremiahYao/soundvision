@@ -3,7 +3,7 @@
 3D-printed casing for the chest unit (Raspberry Pi 5 + Active Cooler + AI HAT+,
 Camera Module 3 Wide on its side, A02YYUW ultrasonic, GY-521 tilt sensor, two
 buttons) and the rear radar pod (HLK-LD2450). The sensor angles come from the
-simulator sweep (`tools/sweep_mount.py`): camera 16° down, ultrasonic 21° above
+simulator sweep (`tools/sweep_mount.py`): camera 16° down, ultrasonic 5° above
 the camera, radar 5° up.
 
 ![assembled](pictures/1_assembled_front.png)
@@ -93,6 +93,24 @@ These sizes weren't on a drawing; measure them before printing everything
 * **Radar aim**: the pod tilts the radar 5° up from the strap plate
   (`RD_WEDGE`). Upper backs lean, so check with `tools/check_hardware.py radar`
   on the wearer.
+* **Buttons**: the holder is for 12 x 12 mm switches like the MJTP1212A. If the
+  lab's buttons are a different size, change `SW`, `SW_BODY_H` and
+  `ACTUATOR_H` before printing the shell.
+* **GPIO wires**: there is 14.3 mm between the top of the AI HAT+ and the front
+  wall (`GPIO_WIRE_H` reserves 12 mm). Wires soldered onto the GPIO pins fit.
+  Plugged jumper wires don't: the plug alone is 14 mm long. To use jumper
+  wires, set `CAV_Y = 48.0` (the case gets 10 mm deeper) and rebuild.
+* **Radome**: the radar looks through 1.2 mm of plastic. Compare its range with
+  and without the pod on the first test.
+
+Other notes: the back plate fits only one way round (the Pi's USB ports face
+the big opening on the wearer's right), so mark it before assembly; the
+microSD card can only be swapped with the back plate off; the AI HAT+ is rated
+for 0-50 °C around it, so for outdoor trials in strong sun PETG is safer than
+PLA, and the top vents make the case splash-prone, not rainproof. Print time at
+0.2 mm layers, 4 walls and 25 % infill is about 13 h 40 min in total on a
+standard-speed printer (PrusaSlicer defaults); the shell alone is about
+6 h 20 min. Give the radar lid a brim.
 
 ## What the checks cover
 
