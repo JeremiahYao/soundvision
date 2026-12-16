@@ -151,6 +151,9 @@ class Radar:
         self._next_id = 1
         self._last_frame_t = -1e9
         self.reader = None
+        # Called with (time, targets) for every report, before any filtering
+        # (recordings, check_hardware.py radar --log).
+        self.listeners: List[Callable[[float, List[RadarTarget]], None]] = []
 
     def start(self) -> "Radar":
         from .serial_reader import SerialReader
@@ -168,6 +171,8 @@ class Radar:
 
     def push(self, targets: List[RadarTarget], t: Optional[float] = None) -> None:
         now = self.clock() if t is None else t
+        for fn in self.listeners:
+            fn(now, targets)
         with self._lock:
             self._last_frame_t = now
             # user frame: behind = negative forward; sensor's right = user's left

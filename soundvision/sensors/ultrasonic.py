@@ -52,6 +52,8 @@ class Ultrasonic:
         self._lock = threading.Lock()
         self._history = deque(maxlen=20)  # (t, metres)
         self.reader = None
+        # Called with (time, metres) for every raw reading (recordings, logs).
+        self.listeners: List[Callable[[float, float], None]] = []
 
     def start(self) -> "Ultrasonic":
         from .serial_reader import SerialReader
@@ -68,8 +70,11 @@ class Ultrasonic:
             self.push(mm / 1000.0)
 
     def push(self, metres: float, t: Optional[float] = None) -> None:
+        t = self.clock() if t is None else t
         with self._lock:
-            self._history.append((self.clock() if t is None else t, metres))
+            self._history.append((t, metres))
+        for fn in self.listeners:
+            fn(t, metres)
 
     def latest(self, now: float) -> Optional[float]:
         """Newest reading in metres, or None if missing/stale/out of range."""
