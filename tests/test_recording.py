@@ -30,6 +30,22 @@ def test_a_replayed_walk_says_what_the_walk_said(tmp_path, scenario):
     assert [r["text"] for r in rows] == [x for _, _, x in walk]
 
 
+@pytest.mark.parametrize("mode", ["geometry", "hailo"])
+@pytest.mark.parametrize("scenario,stop", [("post_beside_050", False), ("doorway_frames", False),
+                                           ("awning", True), ("sign_narrow", True)])
+def test_replay_keeps_the_ultrasonic_hold_decision(tmp_path, scenario, stop, mode):
+    """The camera check on a lost echo (exitcheck.py) sees the small 5 fps
+    recorded video on replay; it must still drop the hold for a post beside the
+    path and keep it ("stop") for an awning or sign."""
+    cfg = load_config(None, {"depth": {"mode": mode}})
+    sess = record_sim(scenario, tmp_path / "rec", cfg)
+    walk = [x for _, k, x in sess.audio.events if k == "URGENT"]
+    rp = Replay(tmp_path / "rec", load_config(None, {"depth": {"mode": mode}})).run()
+    again = [x for _, k, x in rp.spoken() if k == "URGENT"]
+    assert ("stop" in walk) == stop
+    assert ("stop" in again) == stop
+
+
 def test_recording_is_small_and_low_frame_rate(tmp_path):
     sess = record_sim("clear_after_person", tmp_path / "rec")
     video = tmp_path / "rec" / "video.avi"

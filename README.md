@@ -261,7 +261,7 @@ python -m soundvision --video walk.mp4     # a video file
 python -m soundvision --replay recordings/2026-12-16_101500   # a walk recorded with --record
 python tools/check_hardware.py soak 1 --video walk.mp4        # the Pi checks, with fake sensors
 python tools/check_hardware.py radar 30 --laptop --log radar.csv
-python -m pytest                           # 207 tests (the 3 simulator app tests need Tk and a screen)
+python -m pytest                           # 215 tests (the 3 simulator app tests need Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
