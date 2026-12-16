@@ -56,7 +56,7 @@ light one, with the Pi warming it from inside. Don't leave it in a car.
 | 2 + 2 | M3 x 10 + M3 nuts | ultrasonic tabs to the cradle (the slots fit any hole spacing from 67 to 82 mm) |
 | 4 | M2 x 6 self-tapping | camera board |
 | 2 | M3 x 10 | radar lid (they cut their own thread in the pod) |
-| 1 | M5 thumbscrew | comes with the harness |
+| 1 | M5 thumbscrew | comes with the harness, on its quick-release buckle |
 
 Also needed: the Raspberry Pi 5 camera cable (22-pin to 15-pin, 200 mm), a
 1 m USB-C cable rated 3 A for the power bank, and 4 wires to the radar pod.
@@ -78,8 +78,38 @@ Also needed: the Raspberry Pi 5 camera cable (22-pin to 15-pin, 200 mm), a
    that stick up through the AI HAT+ (jumper plugs are too long to fit), then
    close with the four M3 x 12 screws, with TOP on the back plate upwards.
    The microSD card can only come out with the back plate off.
-6. Check: `tools/check_hardware.py camera` (picture the right way up), `imu`,
+6. Radar pod: board in, 4 wires out of the hole in the bottom, then screw on
+   the lid with its arrow pointing up. Thread the harness's back strap (the one
+   down the spine) through the lid's tunnel first.
+7. On the harness: slide the GoPro adapter's two fingers into the buckle's
+   three, fit the thumbscrew, and tilt the unit until
+   `tools/check_hardware.py imu` reads 16 deg (15-17 is fine), then tighten.
+8. Check: `tools/check_hardware.py camera` (picture the right way up), `imu`,
    `ultrasonic`, `radar`.
+
+## Harness
+
+The chest strap mount (Taobao, 快拆马甲式胸带, option 单品款式) has a flat
+plate on the sternum, two shoulder straps and one strap round the chest. The
+plate comes with a GoPro-style quick-release buckle and M5 thumbscrew, and the
+unit's GoPro adapter fits that buckle. The thumbscrew runs left to right, so
+the hinge tilts the unit up and down. In the fit check the whole unit
+stays in front of the hinge even at 36 deg to the plate, so it can't hit the
+plate or the side buckle.
+
+On the back, the two shoulder straps meet at a triangle between the shoulder
+blades and one strap runs from it down the spine to the chest strap. The
+radar pod goes on that strap, centred on the spine, just below the triangle.
+Its lid's tunnel takes the strap running up-down.
+
+Don't put the pod on a strap that runs at an angle: the radar would be turned
+and its left/right readings would be wrong. The tunnel takes straps up to
+40 mm wide and 4 mm thick; wrap a narrow strap with tape so the pod doesn't
+swivel. The power bank pouch can go on the chest strap at the back.
+
+The straps are elastic, so tighten them well: the unit is heavier than a
+GoPro. After 10 minutes of walking, check the tilt again with
+`tools/check_hardware.py imu`.
 
 ## Things to check on the real parts
 
@@ -92,9 +122,9 @@ These sizes weren't on a drawing; measure them before printing everything
 * **MJTP1212A**: round actuator 3.0 mm above the body (`ACTUATOR_H`). If the
   caps don't click, set it and reprint only the caps.
 * **GoPro fingers**: 2.9 mm thick with a 3.4 mm gap (`GP_T`, `GP_GAP`).
-* **Radar aim**: the pod tilts the radar 5° up from the strap plate
-  (`RD_WEDGE`). Upper backs lean, so check with `tools/check_hardware.py radar`
-  on the wearer.
+* **Radar aim**: the pod tilts the radar 5° up from the strap (`RD_WEDGE`).
+  Backs lean, so check with `tools/check_hardware.py radar` on the wearer.
+* **Harness strap width**: the strap tunnel takes straps up to 40 mm (`RD_STRAP`).
 * **Buttons**: the holder is for 12 x 12 mm switches like the MJTP1212A. If the
   lab's buttons are a different size, change `SW`, `SW_BODY_H` and
   `ACTUATOR_H` before printing the shell.
