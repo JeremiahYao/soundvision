@@ -13,3 +13,7 @@ calibration/
 *.mp4
 *.part
 sweep_results/
+recordings/
+distance_check.jpg
+light_zoom.jpg
+radar*.csv

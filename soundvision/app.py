@@ -5,6 +5,9 @@
   --video FILE          like --laptop but from a video file
   --sim NAME|all|list   scripted scenarios with simulated sensors (no hardware)
   --show                open the debug window
+  --record              also record a small video + sensor readings (off by default;
+                        recordings show people: delete them once checked)
+  --replay FOLDER       run the pipeline again on a recording (on a laptop)
   --config FILE         settings file (default config.yaml)
 """
 from __future__ import annotations
@@ -35,6 +38,11 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--depth", choices=["geometry", "hailo"], help="distance mode")
     p.add_argument("--no-radar", action="store_true")
     p.add_argument("--quiet-log", action="store_true", help="only log warnings")
+    p.add_argument("--record", action="store_true",
+                   help="record video and sensor readings to record.dir (see soundvision/recording.py)")
+    p.add_argument("--replay", metavar="FOLDER", help="run the pipeline on a recording")
+    p.add_argument("--detector", action="store_true",
+                   help="replay: run the detector on the video instead of using the recorded boxes")
     return p.parse_args(argv)
 
 
@@ -249,4 +257,38 @@ def main(argv=None) -> int:
     setup_logging(cfg, args.quiet_log or bool(args.sim))
     if args.sim:
         return run_sim(args.sim, cfg, args.show)
-    return run_live(cfg)
+    if args.replay:
+        return run_replay(args.replay, cfg, args.detector)
+    hooks = []
+    if args.record:
+        from .recording import Recorder
+        hooks.append(Recorder(cfg))
+    return run_live(cfg, hooks=hooks)
+
+
+def run_replay(folder: str, cfg: Config, use_detector: bool = False) -> int:
+    """Print what is said on the recording now, next to what was said then,
+    and check expect.yaml if the folder has one."""
+    from .recording import Replay, load_expect
+    detector = None
+    if use_detector:
+        from .detector import make_detector
+        detector = make_detector(cfg.detector)
+    rp = Replay(folder, cfg, detector=detector).run()
+    rp.close()
+    now = [(t, f"{k:7s} {txt}") for t, k, txt in rp.spoken()]
+    then = [(t, f"{k:7s} {txt}") for t, k, txt in rp.recorded_alerts]
+    print(f"Replay of {folder}: {len(rp.steps)} steps, "
+          f"{float(rp.steps[-1]['time_s']) - float(rp.steps[0]['time_s']):.1f} s" if rp.steps else "no steps")
+    print(f"  {'time':>7}  {'said on the walk':40s}  said now")
+    for t in sorted({round(t, 1) for t, _ in now + then}):
+        a = [x for tt, x in then if round(tt, 1) == t]
+        b = [x for tt, x in now if round(tt, 1) == t]
+        for i in range(max(len(a), len(b))):
+            print(f"  {t:7.1f}  {(a[i] if i < len(a) else ''):40s}  {b[i] if i < len(b) else ''}")
+    expect = load_expect(folder)
+    if expect is None:
+        return 0
+    ok, missing, present = rp.check(expect)
+    print("PASS" if ok else f"FAIL  missing {missing}  said but should not be {present}")
+    return 0 if ok else 1

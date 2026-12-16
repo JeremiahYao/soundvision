@@ -295,6 +295,20 @@ class SystemConfig:
 
 
 @dataclass
+class RecordConfig:
+    """`python -m soundvision --record` (off unless asked for): a small video
+    and the sensor readings of a walk, to replay on a laptop with --replay.
+    Recordings show people in public: delete them once checked."""
+    dir: str = "recordings"
+    fps: float = 5.0              # video frames a second (the pipeline still runs at full speed)
+    scale: float = 0.5            # video size: 0.5 x 360 x 640 = 180 x 320
+    # Recording stops (and says "recording stopped") when one recording reaches
+    # max_mb, or when the SD card has less than min_free_disk_mb left.
+    max_mb: float = 300.0         # about 1.5 hours at the defaults
+    min_free_disk_mb: float = 1000.0
+
+
+@dataclass
 class Config:
     camera: CameraConfig = field(default_factory=CameraConfig)
     mount: MountConfig = field(default_factory=MountConfig)
@@ -310,6 +324,7 @@ class Config:
     modules: ModuleConfig = field(default_factory=ModuleConfig)
     monitors: MonitorConfig = field(default_factory=MonitorConfig)
     system: SystemConfig = field(default_factory=SystemConfig)
+    record: RecordConfig = field(default_factory=RecordConfig)
 
     def to_dict(self) -> Dict[str, Any]:
         return dataclasses.asdict(self)

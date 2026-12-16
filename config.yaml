@@ -53,3 +53,8 @@ alerts:
 monitors:
   battery_wh: 72               # UGREEN Nexode 20000 mAh
   average_power_w: 8.0         # measure with a USB-C power meter and update
+
+record:                        # only used with --record; recordings show people: delete after checking
+  dir: recordings
+  max_mb: 300                  # one recording stops at this size (about 1.5 hours)
+  min_free_disk_mb: 1000       # ... or when the SD card gets this full

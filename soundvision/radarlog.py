@@ -31,7 +31,7 @@ class RadarLogger:
 
     def __call__(self, t: float, targets) -> None:
         self.reports += 1
-        ts = f"{t - self.t0:.3f}"
+        ts = f"{t - self.t0:.4f}"
         if not targets:
             self._w.writerow([ts, "", "", "", "", ""])
         for i, tg in enumerate(targets):
