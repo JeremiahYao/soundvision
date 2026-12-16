@@ -17,6 +17,34 @@ from .config import CameraConfig
 
 log = logging.getLogger(__name__)
 
+_ROTATIONS = (0, 90, 180, 270)
+
+
+def capture_size(cfg: CameraConfig) -> Tuple[int, int]:
+    """(width, height) to read from the camera: the picture size before it is
+    turned upright. A portrait 360 x 640 picture is read as 640 x 360."""
+    if cfg.rotate_deg % 360 in (90, 270):
+        return cfg.height, cfg.width
+    return cfg.width, cfg.height
+
+
+def upright(frame: np.ndarray, cfg: CameraConfig) -> np.ndarray:
+    """Apply the configured flips, then turn the picture upright."""
+    import cv2
+    if cfg.hflip or cfg.vflip:
+        code = -1 if (cfg.hflip and cfg.vflip) else (1 if cfg.hflip else 0)
+        frame = cv2.flip(frame, code)
+    rot = cfg.rotate_deg % 360
+    if rot not in _ROTATIONS:
+        raise ValueError(f"camera.rotate_deg must be 0, 90, 180 or 270, not {cfg.rotate_deg}")
+    if rot == 90:
+        frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    elif rot == 270:
+        frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    elif rot == 180:
+        frame = cv2.rotate(frame, cv2.ROTATE_180)
+    return frame
+
 
 class LatestFrameCamera:
     """Base class: subclasses implement _open(), _read() and _close()."""
@@ -48,6 +76,8 @@ class LatestFrameCamera:
         pass
 
     def start(self) -> "LatestFrameCamera":
+        if self.cfg.rotate_deg % 360 not in _ROTATIONS:
+            raise ValueError(f"camera.rotate_deg must be 0, 90, 180 or 270, not {self.cfg.rotate_deg}")
         self._open()
         self._running = True
         self._thread = threading.Thread(target=self._loop, name=self.name, daemon=True)
@@ -70,10 +100,7 @@ class LatestFrameCamera:
                 time.sleep(min(0.5, 0.02 * failures))
                 continue
             failures = 0
-            if self.cfg.hflip or self.cfg.vflip:
-                code = -1 if (self.cfg.hflip and self.cfg.vflip) else (1 if self.cfg.hflip else 0)
-                import cv2
-                frame = cv2.flip(frame, code)
+            frame = upright(frame, self.cfg)
             with self._cond:
                 self._frame = frame
                 self._stamp = self.clock()
@@ -115,8 +142,8 @@ class PiCamera(LatestFrameCamera):
         from picamera2 import Picamera2  # installed with: sudo apt install python3-picamera2
 
         self.cam = Picamera2()
-        size = (self.cfg.width, self.cfg.height)
-        # Ask for the binned full-sensor mode so the whole 120 degree view is kept
+        size = capture_size(self.cfg)
+        # Ask for the binned full-sensor mode so the whole wide view is kept
         # (the default mode for small sizes may crop the sensor).
         sensor_modes = getattr(self.cam, "sensor_modes", []) or []
         raw = None
@@ -145,6 +172,7 @@ class PiCamera(LatestFrameCamera):
             # Older Picamera2 without the `sensor` argument.
             config = self.cam.create_video_configuration(raw=raw or {}, **kwargs)
         self.cam.configure(config)
+        self._set_focus()
         if self.cfg.short_exposure:
             try:
                 from libcamera import controls
@@ -153,6 +181,20 @@ class PiCamera(LatestFrameCamera):
                 log.info("short exposure mode not available: %s", exc)
         self.cam.start()
         log.info("Picamera2 started at %sx%s (sensor mode %s)", size[0], size[1], best)
+
+    def _set_focus(self) -> None:
+        """Fixed focus (cameras with a focus motor, e.g. Camera Module 3)."""
+        if self.cfg.focus_dioptres < 0:
+            return
+        if "LensPosition" not in (getattr(self.cam, "camera_controls", None) or {}):
+            return
+        try:
+            from libcamera import controls
+            self.cam.set_controls({"AfMode": controls.AfModeEnum.Manual,
+                                   "LensPosition": float(self.cfg.focus_dioptres)})
+            log.info("focus fixed at %.2f dioptres", self.cfg.focus_dioptres)
+        except Exception as exc:
+            log.info("could not fix the focus: %s", exc)
 
     def _read(self) -> Optional[np.ndarray]:
         return self.cam.capture_array("main")
@@ -182,8 +224,9 @@ class OpenCVCamera(LatestFrameCamera):
         if not self.cap.isOpened():
             raise RuntimeError(f"cannot open camera/video {self.source!r}")
         if not self.is_file:
-            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.cfg.width)
-            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.cfg.height)
+            w, h = capture_size(self.cfg)
+            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
             self.cap.set(cv2.CAP_PROP_FPS, self.cfg.fps)
             self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         else:
@@ -201,8 +244,9 @@ class OpenCVCamera(LatestFrameCamera):
             if self.is_file:
                 self.finished = True
             return None
-        if frame.shape[1] != self.cfg.width or frame.shape[0] != self.cfg.height:
-            frame = cv2.resize(frame, (self.cfg.width, self.cfg.height))
+        w, h = capture_size(self.cfg)
+        if frame.shape[1] != w or frame.shape[0] != h:
+            frame = cv2.resize(frame, (w, h))
         return frame
 
     def _close(self) -> None:

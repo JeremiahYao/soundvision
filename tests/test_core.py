@@ -195,3 +195,46 @@ def test_config_yaml_overrides(tmp_path):
     cfg = load_config(str(p))
     assert cfg.mount.camera_height_m == 1.2
     assert cfg.alerts.distance_style == "metres"
+
+
+def test_memory_monitor(tmp_path):
+    from soundvision.config import Config
+    from soundvision.monitors import Monitors, read_mem_available_mb
+    f = tmp_path / "meminfo"
+    f.write_text("MemTotal:  999424 kB\nMemFree: 1000 kB\nMemAvailable:   40960 kB\n")
+    assert read_mem_available_mb(str(f)) == 40.0
+    assert read_mem_available_mb(str(tmp_path / "missing")) is None
+    cfg = Config()
+    m = Monitors(cfg.monitors, cfg.mount, 0.0, read_hw=False)
+    m.mem_mb = 40.0
+    st = m.update(1.0, None, None)
+    assert st.low_memory and any(e.key == "memory" for e in st.events)
+    m.mem_mb = 400.0
+    assert not m.update(2.0, None, None).low_memory
+
+
+def test_voice_unloads_when_idle_and_reloads(tmp_path):
+    import time
+    import numpy as np
+    from soundvision.audio.tts import SpeechCache
+
+    class FakeVoice:
+        name = "fake"
+        def __init__(self):
+            self.loaded, self.loads = True, 1
+        def unload(self):
+            self.loaded = False
+        def synth(self, text):
+            if not self.loaded:
+                self.loaded, self.loads = True, self.loads + 1
+            return np.ones(4800, dtype=np.float32) * 0.5, 48000
+
+    sc = SpeechCache(48000, cache_dir=str(tmp_path), unload_idle_s=0.1)
+    sc.backend = sc_voice = FakeVoice()
+    assert sc.get("hello") is not None
+    time.sleep(0.3)
+    assert not sc_voice.loaded                      # freed after being idle
+    assert sc.get("hello") is not None              # saved phrase: no reload needed
+    assert not sc_voice.loaded
+    assert sc.get("new words") is not None          # new phrase: loads again
+    assert sc_voice.loads == 2

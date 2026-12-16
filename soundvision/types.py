@@ -127,9 +127,11 @@ class SystemStatus:
     blurry: bool = False
     hot: bool = False
     undervoltage: bool = False
+    low_memory: bool = False
     slow: bool = False
     fps: float = 0.0
     temperature_c: Optional[float] = None
+    mem_available_mb: Optional[float] = None
     battery_pct: Optional[float] = None
     pose_ok: bool = True
     camera_ok: bool = True

@@ -83,7 +83,7 @@ stacking header). Pin numbers are the physical pins; GPIO numbers are BCM.
 
 | Part | Part pin | Pi pin |
 |---|---|---|
-| Camera (Waveshare Pi5-IMX219-120) | ribbon cable | CAM/DISP 0 connector |
+| Camera Module 3 Wide, on its side (portrait) | Pi 5 camera cable (22-pin end at the Pi) | CAM/DISP 0 connector |
 | AI HAT+ | PCIe ribbon + stacking header | PCIe connector, all 40 pins |
 | Ultrasonic A02YYUW | VCC | 3.3 V (pin 1) |
 | | GND | GND (pin 6) |
@@ -99,8 +99,12 @@ stacking header). Pin numbers are the physical pins; GPIO numbers are BCM.
 | | SCL | GPIO 3 (pin 5) |
 | Round button | one leg / other leg | GPIO 17 (pin 11) / GND (pin 20) |
 | Square button | one leg / other leg | GPIO 27 (pin 13) / GND (pin 25) |
-| Earpiece | 3.5 mm plug | Cytron USB TRRS audio adapter, any USB port |
+| Earpiece | 3.5 mm plug | USB-A sound card with one TRRS jack (e.g. UGREEN), any USB-A port |
 | Power | built-in USB-C cable | UGREEN power bank to the Pi's USB-C |
+
+Connectors: the A02YYUW ends in a PH2.0 4-pin plug and the LD2450 has a small
+4-pin socket, so each needs an adapter cable to female jumper wires (or the
+cable that comes with the part). The GY-521's header pins usually need soldering.
 
 Check the wire colours against each part's own datasheet before powering up.
 Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
@@ -134,9 +138,19 @@ Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
      * If either goes the wrong way, change `imu.axes` (e.g. `"x,-y,-z"`).
      * Then wear it, stand straight, and set `mount.imu_pitch_offset_deg` so the
        reading matches the camera's real tilt.
-   * Mount the ultrasonic sensor **level**. If it is tilted down with the
-     camera, its beam reaches the ground at about 2 m. The code ignores that
-     ground echo, but it can then only see about 2 m ahead.
+   * Run `tools/check_hardware.py camera` and open `camera_test.jpg`: the sky
+     must be at the top. If it's upside down, set `camera.rotate_deg: 270`.
+   * The casing sets the angles (see `tools/sweep_mount.py` for how they
+     were chosen): camera on its side, **16 deg below horizontal** when standing
+     straight (adjust the harness mount until `check_hardware.py imu` reads
+     16, within 1 deg: 15-17 deg works for every body height tested),
+     ultrasonic beam **5 deg above the camera** (11 deg below horizontal), and
+     the rear radar pod **just below the base of the neck, aimed 5 deg up**.
+     The ultrasonic then warns about glass, poles and overhangs from about
+     1.5 m. Aimed higher it would reach further (2.7 m at 5 deg above
+     horizontal) but it also hears door frames and walkway roofs, and the
+     doorway and covered_walkway scenarios fail. If you mount it differently,
+     set `ultrasonic.mount_pitch_deg` to its angle relative to the camera.
 5. Optional, but better distances near the picture edges:
    `tools/calibrate_camera.py --square-mm 25` with a printed chessboard.
 
@@ -146,9 +160,11 @@ Every signal pin here is 3.3 V, and the Pi's pins are not 5 V tolerant.
   `hailo-all`. Any Hailo-8L **detection** HEF with NMS built in works, for example
   `yolov8n` or `yolov11n` from the Hailo Model Zoo (HAILO8L, object detection).
   Point `detector.hef_path` at it.
-* **Depth model** (only for `depth.mode: hailo`): download `scdepthv3` for
-  HAILO8L from the Hailo Model Zoo and save it as `models/scdepthv3.hef`.
-  `check_hardware.py hailo` shows its speed.
+* **Depth model** (only for `depth.mode: hailo`): `deploy/install.sh` downloads
+  `scdepthv3` compiled for HAILO8L into `models/scdepthv3.hef`. If that fails,
+  get it from the Hailo Model Zoo yourself. `check_hardware.py hailo` shows its
+  speed. Its input is landscape, so the portrait picture is padded rather than
+  squeezed and the depth map is about 144 x 256.
 * A HEF has to match the installed HailoRT version. If `check_hardware.py hailo`
   reports a version error, download the HEF from the Model Zoo release that
   matches `hailortcli --version`.
@@ -185,7 +201,8 @@ python -m soundvision --sim all
 python -m soundvision --sim bicycle_fast --show
 python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
 python -m soundvision --video walk.mp4     # a recorded walk
-python -m pytest                           # 52 tests (2 need a screen)
+python -m pytest                           # 83 tests (1 needs a screen)
+python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
 In the debug window: `w` = what's ahead, `b` = battery, `m` = quiet mode, `q` = quit.
@@ -195,13 +212,16 @@ In the debug window: `w` = what's ahead, `b` = battery, `m` = quiet mode, `q` = 
 `--sim` runs the real pipeline code in a simulated world built from the real
 hardware specs (`SimSpecs` in `soundvision/sim.py`, plus `config.yaml`):
 
-* **Camera:** 640×480, 120° lens, at your camera height and tilt.
+* **Camera:** Camera Module 3 Wide on its side: a 360×640 picture, 67° across and
+  102° top to bottom, at your camera height and tilt.
 * **Chest movement:** chest bounce while walking, and tilt-sensor noise.
 * **Detector:** misses small, far objects more often, boxes jitter, and results
   arrive one frame late (like the Pi at 15 fps).
 * **Ultrasonic sensor:** beam cone, about 10 readings a second, accuracy
   ±(1 cm + 0.3%), echoes off the ground.
-* **Radar:** 6 m range, ±60° field of view, 10 reports a second, about 7 cm noise.
+* **Radar:** 6 m range, ±60° sideways and ±35° up/down from where the pod is
+  aimed, 10 reports a second, about 7 cm noise, and the user's own arms
+  swinging behind them while walking.
 
 Change a setting in `config.yaml` (e.g. `mount.camera_height_m`) and the
 simulation changes with it. Every scenario also fails if a phrase is repeated
@@ -262,25 +282,50 @@ tune after user testing:
 * `corridor.half_width_m` (0.45): how wide the walking corridor is.
 * `detector.score_threshold` (0.35): lower means fewer misses but more false alarms.
 * `monitors.average_power_w` (8.0): measure it so the battery estimate is right.
+* `modules.light_zoom` (false): second look for far-away traffic lights.
 
 ## Known limits
 
+* **Ultrasonic aim.** Keep the ultrasonic sensor at the same tilt as the camera.
+  Aimed higher, it warns earlier about glass doors and head-height signs, but in
+  the simulator it then calls door frames and covered-walkway roofs obstacles.
+  Door side posts are not simulated, so check doorways on the real device.
+* **1 GB of RAM is untested.** To save memory, the voice unloads after 60 s
+  unused (saved phrases such as "stop" still play; a new phrase reloads it,
+  about a second's delay), and `install.sh` turns on compressed memory (zram).
+  `check_hardware.py system` reports free memory, the log records it after
+  start-up, and the device says "memory low" below 60 MB. Use Raspberry Pi OS
+  Lite (no desktop).
 * **Battery level is an estimate.** The power bank can't report its charge to the
   Pi, so the estimate assumes a full charge at start-up and uses
   `monitors.average_power_w`. Warnings come at 30%, 15% and 5% of that estimate.
-* **Steps** are found by fitting a staircase model (riser height and tread
-  depth) to edges on the ground. In simulation, rising stairs are recognised at
-  about 1-2 m, and flat paving lines at any spacing are never called steps.
-  Going-down steps and kerbs are not detected (design doc: v2). Tune and test on
-  real stairs, with a spotter.
+* **Steps** are found by fitting a staircase model (riser height, tread depth
+  and a small tilt-sensor error) to straight edges on the ground, at any angle
+  up to 35 degrees. Riser bottoms and tops must alternate light/dark, which
+  paving lines don't. On the harder test bench (`tools/bench_modules.py steps`:
+  faint concrete, narrow flights, stairs met at an angle, nosing strips, tilt
+  error, blur) all 160 staircases are announced, at a median of 1.9 m, and none
+  of 160 flat look-alikes (paving, tactile dots, railing shadows, kerbs, drain
+  grates) are called steps. That is simulation: test on real stairs, with a
+  spotter. Going-down steps and kerbs are not detected (design doc: v2).
 * **Zebra crossing** detection is tuned on simulated scenes only.
 * **Ultrasonic near the ground echo:** readings within 0.25 m of where the
-  beam would hit the ground (about 2 m ahead at the default height and tilt) are
+  beam would hit the ground (about 3 m ahead at the default height and tilt) are
   ignored, so the ultrasonic sensor misses an object at exactly that distance
   until it is closer. The camera still sees it. The simulator shows this as
   "ignored: could be the ground".
 * **The traffic light** is read by colour and needs several frames to agree. It
-  never says it is safe to cross.
+  never says it is safe to cross, and never says green while red was seen in
+  the last 3 frames. The lamp is found by its colour (lit LEDs often record as
+  a white core with a coloured ring), background colours at the box edges are
+  ignored, and the colour must match where the lamp sits (red top, green
+  bottom). On 1,484 real traffic light crops it reads 90% correctly and says
+  "unclear" for the rest; it never named a wrong colour.
+* **Far-away traffic lights:** across a 15-20 m road a pedestrian signal is
+  only about 5 x 9 pixels in the 360 x 640 picture, too small for
+  YOLO. `modules.light_zoom: true` adds a second, enlarged look above the
+  horizon every few frames. It is off until it has been tried on the Pi:
+  check the frame rate, and whether far lights are then announced.
 * **The rear radar** has not yet been checked outdoors. The design document asks
   whether it gives at least 1 s warning for a bicycle.
 * **YOLO licence:** YOLOv8/YOLO11 weights are AGPL-3.0. That's fine for research
@@ -308,12 +353,16 @@ soundvision/
   sensors/          ultrasonic, radar, IMU, buttons
   modules/          traffic light, zebra crossing, steps
   sim.py            simulated world, hardware specs and scenarios
+  simscenes.py      harder stairs, look-alikes and traffic light crops for testing
   simsession.py     runs one scenario step by step and measures it
   viz.py            camera view, top-down map and captions for the simulator
   simapp.py         the simulator app window
   hud.py            debug window
 simulator.py        starts the simulator app (run_simulator.bat / .sh)
-tools/              check_hardware.py, calibrate_camera.py, make_demo.py
+tools/              check_hardware.py, calibrate_camera.py, make_demo.py, bench_modules.py,
+                    sweep_mount.py
+casing/             3D-printed casing: STL files to print, STEP, drawing, and the
+                    build123d source with fit checks (see casing/README.md)
 deploy/             install.sh, soundvision.service
 tests/              unit tests and every simulated scenario
 ```

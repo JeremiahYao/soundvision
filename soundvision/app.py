@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import logging
 import math
 import signal
@@ -148,6 +149,10 @@ def run_live(cfg: Config) -> int:
                 watchdog.ready()
                 log.info("ready (detector=%s, depth=%s, imu=%s, ultrasonic=%s, radar=%s)",
                          cfg.detector.backend, "on" if depth else "off", bool(imu), bool(ultra), bool(radar))
+                from .monitors import read_mem_available_mb
+                mem = read_mem_available_mb()
+                if mem is not None:
+                    log.info("free memory after start-up: %.0f MB", mem)
             if cfg.system.show_hud and frame is not None:
                 if not _show_hud(cfg, pipe, frame, res, events, KEY_EVENTS):
                     break
@@ -212,9 +217,11 @@ def run_scenario(name: str, cfg: Optional[Config] = None, fps: Optional[float] =
     from .sim import SimSpecs, scenarios
     from .simsession import SimSession
 
-    sc = scenarios()[name]
+    cfg = cfg or load_config(None)
+    sc = copy.deepcopy(scenarios()[name])
+    sc.pitch_deg = cfg.mount.nominal_pitch_deg     # worn at the casing's tilt
     if fps:
-        specs = specs or SimSpecs.from_config(cfg or load_config(None))
+        specs = specs or SimSpecs.from_config(cfg)
         specs.process_fps = fps
     session = SimSession(sc, cfg, specs=specs, seed=seed, audio=audio, echo=echo)
     if echo:

@@ -95,109 +95,263 @@ def zebra_score(bev: np.ndarray, lateral_half: float = 1.5) -> Tuple[bool, float
     return ok, strength, nearest
 
 
-def step_edges(bev: np.ndarray, corridor_half: float) -> List[float]:
-    """Forward distances of strong edges running across the walking corridor."""
+# Edge directions tried: stairs are often met at an angle, not square-on.
+_EDGE_ANGLES = np.radians(np.arange(-35.0, 35.1, 5.0))
+
+
+def step_edges(bev: np.ndarray, corridor_half: float, camera_height: float = 1.3) -> List[float]:
+    """Distances of straight edges running across the walking corridor."""
+    return step_edges_signed(bev, corridor_half, camera_height)[0]
+
+
+def step_edges_signed(bev: np.ndarray, corridor_half: float,
+                      camera_height: float = 1.3) -> Tuple[List[float], List[int]]:
+    """Distances of straight edges running across the walking corridor, and
+    for each edge +1 if the ground gets brighter beyond it, -1 if darker.
+
+    Tries edge directions from -35 to +35 degrees and keeps the one with the
+    strongest edges. For each direction the brightness change across the edge
+    is averaged along the whole line, so faint edges on plain concrete stand
+    out from camera noise and ground texture, while a single dark spot does not.
+    Distances are measured at right angles to the edges, from the user's feet.
+    """
     import cv2
 
     W = bev.shape[1]
-    span = int(corridor_half / BEV_HALF_WIDTH * W / 2)
-    c0, c1 = W // 2 - span, W // 2 + span
-    band = bev[:, c0:c1].copy()
+    span = int(round(corridor_half / M_PER_PX))
+    c0, c1 = max(0, W // 2 - span), min(W, W // 2 + span)
+    band = bev[:, c0:c1]
     finite = np.isfinite(band)
-    if finite.mean() < 0.7:
-        return []
-    band[~finite] = np.nanmedian(band)
-    band = cv2.GaussianBlur(band, (3, 3), 0)
-    gy = cv2.Sobel(band, cv2.CV_32F, 0, 1, ksize=3)
-    gx = cv2.Sobel(band, cv2.CV_32F, 1, 0, ksize=3)
-    strong = (np.abs(gy) > 40) & (np.abs(gy) > 2.0 * np.abs(gx))
-    coverage = strong.mean(axis=1)          # how much of the corridor width each row's edge spans
-    rows = np.where(coverage > 0.6)[0]
-    # merge neighbouring rows into single edges
-    edges: List[float] = []
-    last = -10
-    for r in rows:
-        if r - last > 3:
-            edges.append(_row_forward(int(r)))
-        last = r
-    return sorted(edges)
+    if finite.mean() < 0.6:
+        return [], []
+    b = np.where(finite, band, np.nanmedian(band)).astype(np.float32)
+    b = cv2.GaussianBlur(b, (3, 3), 0)
+    gy = cv2.Sobel(b, cv2.CV_32F, 0, 1, ksize=3)
+    gx = cv2.Sobel(b, cv2.CV_32F, 1, 0, ksize=3)
+    ok = cv2.erode(finite.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    rows, cols = np.nonzero(ok)
+    if rows.size < 200:
+        return [], []
+    fwd = BEV_FORWARD[1] - (rows + 0.5) * M_PER_PX
+    lat = (cols + c0 + 0.5) * M_PER_PX - BEV_HALF_WIDTH
+    gyv, gxv = gy[rows, cols], gx[rows, cols]
+    band_px = c1 - c0
+
+    best: Tuple[List[float], List[int]] = ([], [])
+    best_strength = 0.0
+    for th in _EDGE_ANGLES:
+        c, s = np.cos(th), np.sin(th)
+        g = -gyv * c + gxv * s                     # change across an edge at this angle
+        sigma = 1.4826 * float(np.median(np.abs(g - np.median(g)))) + 1e-3
+        p = fwd * c + lat * s                      # distance at right angles to the edge
+        p0 = float(p.min())
+        idx = ((p - p0) / M_PER_PX).astype(np.int64)
+        nb = int(idx.max()) + 1
+        cnt = np.bincount(idx, minlength=nb).astype(np.float64)
+        tot = np.bincount(idx, weights=g, minlength=nb)
+        pos = np.bincount(idx, weights=(g > sigma).astype(np.float64), minlength=nb)
+        neg = np.bincount(idx, weights=(g < -sigma).astype(np.float64), minlength=nb)
+        full = cnt >= 0.5 * band_px                # the line crosses most of the corridor
+        mean = np.where(full, tot / np.maximum(cnt, 1.0), 0.0)
+        cover = np.where(full, np.maximum(pos, neg) / np.maximum(cnt, 1.0), 0.0)
+        strength = np.abs(mean)
+        noise_floor = 4.0 * sigma / np.sqrt(np.maximum(cnt, 1.0))
+        cand = (strength > np.maximum(noise_floor, 6.0)) & (cover > 0.45)
+        # Keep the strongest edges, merging any that are closer than an edge
+        # can be told apart at that distance. Both sides of a thin painted line
+        # or paving joint become one edge, and a blurred far edge stays one edge.
+        peaks: List[int] = []
+        ci = np.nonzero(cand)[0]
+        for i in ci[np.argsort(-strength[ci])]:
+            dist_i = p0 + (i + 0.5) * M_PER_PX
+            sep = max(0.10, 1.5 * float(_tol(dist_i, camera_height))) / M_PER_PX
+            if all(abs(int(i) - j) >= sep for j in peaks):
+                peaks.append(int(i))
+        total = float(sum(strength[i] for i in peaks))
+        if total > best_strength:
+            best_strength = total
+            peaks.sort()
+            best = ([p0 + (i + 0.5) * M_PER_PX for i in peaks],
+                    [1 if mean[i] > 0 else -1 for i in peaks])
+    return best
 
 
-def _stair_grid():
-    # Real stairs: risers about 0.10-0.20 m, treads about 0.24-0.40 m.
-    r = np.arange(0.10, 0.205, 0.005)
-    d = np.arange(0.24, 0.405, 0.005)
-    rr, dd = np.meshgrid(r, d, indexing="ij")
-    return rr.ravel(), dd.ravel()
+# Stair sizes: risers about 0.10-0.20 m, treads about 0.22-0.45 m.
+_R_GRID = np.arange(0.10, 0.2051, 0.01)
+_D_GRID = np.arange(0.22, 0.4551, 0.01)
+_FLAT_S = np.arange(0.10, 1.5001, 0.005)
+# Tilt sensor error the fit allows for (after mount calibration, a few degrees at most).
+_DELTAS = np.radians(np.arange(-3.0, 3.01, 0.5))
+_MAX_STEPS = 11
 
 
-_R, _D = _stair_grid()
-_FLAT_D = np.arange(0.10, 1.50, 0.004)
+def _pitch_map(x, h: float, delta):
+    """Where a point at ground distance x shows up in a bird's-eye view whose
+    tilt is off by `delta` radians."""
+    a = np.arctan2(h, x) - delta
+    return np.where(a > 0.02, h / np.tan(np.maximum(a, 0.02)), np.inf)
 
 
-def _score(pred: np.ndarray, f0: float, rest: np.ndarray):
-    """Score each hypothesis row of predicted edge positions against observed edges."""
-    tol = 0.05 + 0.02 * rest                                    # (n,)
-    dist = np.abs(pred[:, :, None] - rest[None, None, :])       # (H, P, n)
-    explained = dist.min(axis=1) < tol[None, :]                 # (H, n)
-    n_expl = explained.sum(axis=1)
-    unexplained = rest.size - n_expl
-    in_view = np.isfinite(pred) & (pred > f0 + 0.05) & (pred < rest.max() + 0.1)
-    seen = dist.min(axis=2) < (0.05 + 0.02 * np.where(np.isfinite(pred), pred, 0.0))
-    unseen = (in_view & ~seen).sum(axis=1)
-    return n_expl - 0.7 * unexplained - 0.4 * unseen, n_expl
+def _pitch_unmap(y, h: float, delta):
+    a = np.arctan2(h, y) + delta
+    return h / np.tan(a)
 
 
-def fit_stairs(edges: Sequence[float], camera_height: float, max_steps: int = 25):
-    """Compare a staircase model with a flat-lines model for edges seen in the
-    flat-ground bird's-eye view.
+def _tol(x, h: float):
+    """How far an edge may sit from its prediction: about 2.5 cm close up,
+    growing with distance because each camera row covers more ground."""
+    x = np.where(np.isfinite(x), x, 0.0)
+    return 0.025 + 0.006 * (h * h + x * x) / h
 
-    A staircase starting at f0 with tread depth d and riser height r has edges
-    (bottom and top of each riser) at forward f0 + k*d and heights k*r and
-    (k+1)*r. Seen through the flat-ground view, an edge at height z appears at
-    (f0 + k*d) * h / (h - z), so rising stairs spread out with distance, while
-    flat paint or paving lines stay evenly spaced.
+
+def _weight(x, h: float):
+    """Close edges carry more evidence than far ones (they are measured more precisely)."""
+    return _tol(1.5, h) / _tol(x, h)
+
+
+def _nearest(sorted_vals: np.ndarray, queries: np.ndarray) -> np.ndarray:
+    """Distance from each query to the nearest value in a sorted 1-D array."""
+    i = np.searchsorted(sorted_vals, queries)
+    lo = np.clip(i - 1, 0, sorted_vals.size - 1)
+    hi = np.clip(i, 0, sorted_vals.size - 1)
+    return np.minimum(np.abs(sorted_vals[lo] - queries), np.abs(sorted_vals[hi] - queries))
+
+
+def _score(groups, f0: float, far: float, h: float):
+    """Score hypotheses against observed edges.
+
+    `groups` is a list of (pred, obs, optional): pred is (H, P) predicted
+    positions, ascending in each row, inf when out of view; obs are the
+    observed edges (ascending) that those predictions are allowed to explain;
+    optional (or None) are extra positions that may explain an edge but are not
+    missed if absent (nosing strips). Observed edges nobody explains cost
+    points; predicted edges in view that were not seen cost points too. Close
+    edges count more than far ones."""
+    H = groups[0][0].shape[0]
+    s_obs = np.zeros(H)
+    n_expl = np.zeros(H, dtype=np.int64)
+    unseen = np.zeros(H)
+    off = (np.arange(H, dtype=np.float64) * 100.0)[:, None]
+
+    def nearest_rows(p, obs):
+        # every row shifted by its own offset so one sorted search covers all rows
+        b = np.where(np.isfinite(p), p, 50.0)
+        return _nearest((b + off).ravel(), (obs[None, :] + off).ravel()).reshape(H, obs.size)
+
+    for pred, obs, optional in groups:
+        finite = np.isfinite(pred)
+        big = np.where(finite, pred, 50.0)
+        if obs.size:
+            d_obs = nearest_rows(pred, obs)
+            if optional is not None:
+                d_obs = np.minimum(d_obs, nearest_rows(optional, obs))
+            explained = d_obs < _tol(obs, h)[None, :]
+            n_expl += explained.sum(axis=1)
+            s_obs += (np.where(explained, 1.0, -0.7) * _weight(obs, h)[None, :]).sum(axis=1)
+            seen = _nearest(obs, big) < _tol(big, h)
+        else:
+            seen = np.zeros_like(finite)
+        in_view = finite & (pred > f0 + 0.05) & (pred < far + 0.1)
+        unseen += ((in_view & ~seen) * _weight(big, h)).sum(axis=1)
+    return s_obs - 0.4 * unseen, n_expl
+
+
+def fit_stairs(edges: Sequence[float], camera_height: float, signs: Optional[Sequence[int]] = None):
+    """Compare a staircase model with a flat-lines model for the edges.
+
+    A staircase whose first riser is at P0, with tread depth d and riser
+    height r, has edges (bottom and top of each riser) at P0 + k*d, at heights
+    k*r and (k+1)*r. In the flat-ground bird's-eye view an edge at height z
+    shows up at (P0 + k*d) * h / (h - z): rising stairs spread out with
+    distance, while flat paint or paving lines stay evenly spaced.
+
+    A small tilt error also spreads lines out with distance, so both models
+    are fitted with a tilt error of up to +-3 degrees. Stairs win only when
+    they explain the edges clearly better than flat lines seen with a wrong tilt.
+
+    With `signs` (+1 brighter beyond the edge, -1 darker), the staircase must
+    also alternate the way real steps do: every riser bottom changes brightness
+    one way and every riser top the other way (whichever way the light falls).
+    Paving joints and painted lines do not follow that pattern.
     Returns (riser, tread, f0, stair_score, flat_score, edges_explained) or None.
     """
-    e = np.asarray(sorted(x for x in edges if x > 0.5), dtype=np.float64)
+    if signs is None:
+        signs = [0] * len(edges)
+    pairs = sorted((x, s) for x, s in zip(edges, signs) if x > 0.5)
+    e = np.asarray([x for x, _ in pairs], dtype=np.float64)
+    sg = np.asarray([s for _, s in pairs], dtype=np.int64)
     if e.size < 3:
         return None
     h = camera_height
+    k = np.arange(_MAX_STEPS)
+    rr, dd, de = np.meshgrid(_R_GRID, _D_GRID, _DELTAS, indexing="ij")
+    rr, dd, de = rr.ravel(), dd.ravel(), de.ravel()
+    # Flat-line spacings in three bands, each with only as many lines as can be in view.
+    flat_sets = []
+    for lo, hi in ((0.10, 0.25), (0.25, 0.60), (0.60, 1.5001)):
+        band = _FLAT_S[(_FLAT_S >= lo) & (_FLAT_S < hi)]
+        fs, fd = np.meshgrid(band, _DELTAS, indexing="ij")
+        n_lines = int(np.ceil((BEV_FORWARD[1] - 0.5) / lo)) + 1
+        flat_sets.append((fs.ravel(), fd.ravel(), np.arange(1, n_lines + 1)))
     best = None
     flat_best = -1e9
-    k = np.arange(max_steps)
     for start in range(min(2, e.size - 2)):
         f0 = e[start]
-        rest = e[start + 1:]
-        # staircase hypotheses
-        lvl = np.repeat(k, 2) + np.tile([0, 1], max_steps)     # height level of each edge
-        kk = np.repeat(k, 2)
-        z = _R[:, None] * lvl[None, :]
-        base = f0 + _D[:, None] * kk[None, :]
-        pred = np.where(z < h - 0.25, base * h / np.maximum(h - z, 0.05), np.inf)
-        pred[:, 0] = np.inf                                     # the first edge is f0 itself
-        pred = np.where(pred <= BEV_FORWARD[1], pred, np.inf)
-        score, n_expl = _score(pred, f0, rest)
+        rest, rsg = e[start + 1:], sg[start + 1:]
+        far = float(rest.max())
+        # staircase hypotheses: riser k at P0 + k*d, from height k*r to (k+1)*r
+        p0 = _pitch_unmap(f0, h, de)[:, None]                    # (H, 1)
+        risers = p0 + dd[:, None] * k[None, :]                   # (H, K)
+        z_bot = rr[:, None] * k[None, :]
+        z_top = z_bot + rr[:, None]
+
+        def seen_at(P, z):
+            x = P * h / np.maximum(h - z, 0.05)
+            y = np.where(z < h - 0.25, _pitch_map(x, h, de[:, None]), np.inf)
+            return np.where(y <= BEV_FORWARD[1], y, np.inf)
+
+        bottoms = seen_at(risers, z_bot)[:, 1:]                  # [0] is f0 itself
+        tops = seen_at(risers, z_top)
+        # far side of a contrasting nosing strip (3-8 cm deep) on each step edge
+        nosing = np.sort(np.concatenate([seen_at(risers + 0.04, z_top),
+                                         seen_at(risers + 0.07, z_top)], axis=1), axis=1)
+        if sg[start] != 0:
+            # f0 is a riser bottom: later bottoms (and nosing far sides) change
+            # brightness the same way, riser tops the opposite way
+            same = rsg == sg[start]
+            groups = [(bottoms, rest[same], nosing), (tops, rest[~same], None)]
+        else:
+            both = np.sort(np.concatenate([bottoms, tops], axis=1), axis=1)
+            groups = [(both, rest, nosing)]
+        score, n_expl = _score(groups, f0, far, h)
         i = int(np.argmax(score))
         if best is None or score[i] > best[3]:
-            best = (float(_R[i]), float(_D[i]), float(f0), float(score[i]), int(n_expl[i]))
-        # flat, evenly spaced lines (paving, paint)
-        fpred = f0 + _FLAT_D[:, None] * k[None, 1:]
-        fpred = np.where(fpred <= BEV_FORWARD[1], fpred, np.inf)
-        fscore, _ = _score(fpred, f0, rest)
-        flat_best = max(flat_best, float(fscore.max()))
+            best = (float(rr[i]), float(dd[i]), float(f0), float(score[i]), int(n_expl[i]))
+        # flat, evenly spaced lines (paving, paint) seen with a tilt error
+        for fs, fd, kf in flat_sets:
+            q0 = _pitch_unmap(f0, h, fd)
+            fx = q0[:, None] + fs[:, None] * kf[None, :]
+            fpred = _pitch_map(fx, h, fd[:, None])
+            fpred = np.where(fpred <= BEV_FORWARD[1], fpred, np.inf)
+            fscore, _ = _score([(fpred, rest, None)], f0, far, h)
+            flat_best = max(flat_best, float(fscore.max()))
     r, d, f0, sc, n = best
     return r, d, f0, sc, flat_best, n
 
 
-def looks_like_steps(edges: Sequence[float], camera_height: float = 1.3) -> Tuple[bool, Optional[float]]:
+def looks_like_steps(edges: Sequence[float], camera_height: float = 1.3,
+                     signs: Optional[Sequence[int]] = None) -> Tuple[bool, Optional[float]]:
     """Steps going up: the edges fit a staircase clearly better than flat lines."""
-    fit = fit_stairs(edges, camera_height)
+    fit = fit_stairs(edges, camera_height, signs)
     if fit is None:
         return False, None
     r, d, f0, score, flat_score, n = fit
-    ok = n >= 4 and score >= 3.0 and score >= flat_score + 2.0
+    ok = n >= 3 and score >= 1.5 and score >= flat_score + 0.3
     return ok, (f0 if ok else None)
+
+
+# Steps are announced when this many of the last checks agree (window, need).
+STEPS_PERSIST = (5, 3)
 
 
 class _Persistence:
@@ -229,7 +383,7 @@ class GroundPatternModule:
         self.corridor = corridor
         self._count = 0
         self.zebra = _Persistence(6, 4)
-        self.steps = _Persistence(6, 4)
+        self.steps = _Persistence(*STEPS_PERSIST)
         self.zebra_on = False
         self.steps_on = False
 
@@ -255,7 +409,8 @@ class GroundPatternModule:
             elif not any(self.zebra.hist):
                 self.zebra_on = False
         if self.cfg.steps:
-            ok, dist = looks_like_steps(step_edges(bev, self.corridor.half_width_m + 0.2), ground.h)
+            edges, signs = step_edges_signed(bev, self.corridor.half_width_m + 0.2, ground.h)
+            ok, dist = looks_like_steps(edges, ground.h, signs)
             stable = self.steps.add(ok and not self.zebra_on)
             if stable and not self.steps_on:
                 self.steps_on = True

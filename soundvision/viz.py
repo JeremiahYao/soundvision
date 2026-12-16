@@ -32,6 +32,8 @@ TITLES = {
     "clear_after_person": "Path clears",
     "paving_lines": "Paving lines (not steps)",
     "signboard": "A signboard at head height",
+    "doorway": "Doorway (frame above head)",
+    "covered_walkway": "Covered walkway (2.5 m roof)",
 }
 
 PRIORITY_RGB = {"URGENT": (235, 70, 60), "WARNING": (245, 165, 40),
@@ -176,9 +178,15 @@ class Renderer:
                 if o.ttc_s < 9:
                     text += f"  TTC {o.ttc_s:.1f} s"
             labels.append((x1, y1, text, colour))
-        img = cv2.resize(img, (CAM_W, CAM_H), interpolation=cv2.INTER_LINEAR)
-        s = CAM_W / frame.shape[1]
-        return img, [(int(x * s), int(y * s), t, c) for x, y, t, c in labels]
+        # fit the picture in the panel without stretching it (a portrait camera
+        # leaves dark bands at the sides)
+        fh, fw = img.shape[:2]
+        s = min(CAM_W / fw, CAM_H / fh)
+        nw, nh = int(round(fw * s)), int(round(fh * s))
+        ox, oy = (CAM_W - nw) // 2, (CAM_H - nh) // 2
+        panel = np.full((CAM_H, CAM_W, 3), 18, np.uint8)
+        panel[oy:oy + nh, ox:ox + nw] = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        return panel, [(int(ox + x * s), int(oy + y * s), t, c) for x, y, t, c in labels]
 
     def figure(self, img, world, o):
         """A recognisable drawing of a simulated object inside its box."""

@@ -26,11 +26,27 @@ class CameraConfig:
     # "picamera" (ribbon-cable camera on the Pi), "opencv:0" (USB webcam / laptop),
     # a video file path, or "sim" (synthetic frames from the simulator).
     source: str = "picamera"
-    width: int = 640
-    height: int = 480
+    # Size of the picture the pipeline works on, after it is turned upright.
+    # Camera Module 3 Wide: read at 640 x 360 (16:9, the whole sensor) and
+    # mounted on its side in the casing, so the picture is 360 wide x 640 tall.
+    width: int = 360
+    height: int = 640
     fps: int = 30
-    # Diagonal field of view of the lens. Waveshare Pi5-IMX219-120 = 120 degrees.
-    diag_fov_deg: float = 120.0
+    # Diagonal field of view of a plain (pinhole) lens that matches the
+    # Camera Module 3 Wide's 102 x 67 deg view. Its "120 deg" spec includes the
+    # stretched corners; tools/calibrate_camera.py measures the real lens.
+    diag_fov_deg: float = 107.0
+    # The camera board sits on its side (portrait), so the view is tall: it sees
+    # the ground near your feet and head-height obstacles at the same time.
+    # Frames are turned upright in software: 90 = clockwise, 270 = anticlockwise,
+    # 0 = landscape. If the picture is upside down (tools/check_hardware.py
+    # camera saves one), swap 90 and 270.
+    rotate_deg: int = 90
+    # Fixed focus, in dioptres (1 / distance in metres). 1.0 = focused at 1 m,
+    # which keeps everything from about 0.4 m to far away sharp on the wide lens
+    # and stops autofocus hunting while you walk. -1 = autofocus. Ignored by
+    # cameras without a focus motor.
+    focus_dioptres: float = 1.0
     # Optional file written by tools/calibrate_camera.py (overrides diag_fov_deg).
     calibration_file: str = "calibration/camera.yaml"
     # Short exposure reduces motion blur while walking (darker in low light).
@@ -46,7 +62,9 @@ class MountConfig:
     # Used for the head-height part of the walking corridor.
     user_height_m: float = 1.70
     # Camera tilt below horizontal, used when the IMU is off or not working.
-    nominal_pitch_deg: float = 10.0
+    # The casing is designed for 16 deg: with the camera on its side, 15-17 deg
+    # works for every body height tested (tools/sweep_mount.py camera).
+    nominal_pitch_deg: float = 16.0
     # Camera pitch/roll minus IMU pitch/roll. Set with tools/check_hardware.py imu.
     imu_pitch_offset_deg: float = 0.0
     imu_roll_offset_deg: float = 0.0
@@ -107,10 +125,15 @@ class UltrasonicConfig:
     baudrate: int = 9600
     min_m: float = 0.25
     max_m: float = 4.5
-    # Mount angle relative to the camera body (0 = same direction as the IMU's forward).
-    mount_pitch_deg: float = 0.0
-    # Half the beam width; used to ignore echoes from the ground.
-    half_beam_deg: float = 25.0
+    # Mount angle relative to the camera, degrees down (- = up). The casing aims
+    # the beam 5 deg above the camera, i.e. 11 deg below horizontal when the camera
+    # is at 16 deg (tools/sweep_mount.py ultrasonic). Aimed higher, it reaches
+    # further but reports door frames and walkway roofs as obstacles (scenarios
+    # doorway and covered_walkway). 0 = same direction as the camera.
+    mount_pitch_deg: float = -5.0
+    # Half the beam width (A02YYUW datasheet: 60 deg sensing angle); used to
+    # ignore echoes from the ground.
+    half_beam_deg: float = 30.0
     # Readings this close to the expected ground echo are ignored.
     ground_echo_margin_m: float = 0.25
     # Readings older than this are treated as missing.
@@ -125,6 +148,13 @@ class RadarConfig:
     port: str = "/dev/ttyAMA2"
     baudrate: int = 256000
     max_range_m: float = 6.0
+    # Height of the radar pod on the upper back, and its tilt: degrees below
+    # horizontal (+ = aimed down, - = aimed up), with the user standing upright.
+    # The LD2450 sees +-35 deg up and down; keep the user's swinging arms below that.
+    # Used by the simulator (tools/sweep_mount.py radar): pod just below the base
+    # of the neck, aimed 5 deg up.
+    mount_height_m: float = 1.40
+    mount_pitch_deg: float = -5.0
     # Warn when something behind closes at least this fast...
     min_closing_mps: float = 1.2
     # ...and would reach the user within this many seconds.
@@ -171,6 +201,9 @@ class AudioConfig:
     cache_dir: str = "cache/speech"
     # Gap between joined phrase fragments, in seconds.
     fragment_gap_s: float = 0.06
+    # Free the voice's memory once it has been unused this long (0 = never).
+    # Saved phrases, including "stop", keep playing; a new phrase reloads it.
+    unload_voice_idle_s: float = 60.0
 
 
 @dataclass
@@ -210,6 +243,13 @@ class ModuleConfig:
     light_agree: int = 5
     # Run zebra/steps checks every Nth frame.
     ground_check_every: int = 3
+    # Second look for far-away traffic lights: every Nth frame, run the
+    # detector again on the middle half of the frame above the horizon,
+    # enlarged 2x. A pedestrian signal across a 15-20 m road is only about
+    # 4 x 8 pixels in the 640 x 480 frame, too small for YOLO to find. Costs
+    # one extra detector run every Nth frame. Off until tested on the Pi.
+    light_zoom: bool = False
+    light_zoom_every: int = 3
 
 
 @dataclass
@@ -226,6 +266,8 @@ class MonitorConfig:
     battery_usable_fraction: float = 0.8
     average_power_w: float = 8.0
     battery_warn_pct: List[int] = field(default_factory=lambda: [30, 15, 5])
+    # The Pi 5 has 1 GB of RAM: say "memory low" when less than this is free.
+    mem_warn_mb: float = 60.0
     adjust_hold_s: float = 3.0
 
 
@@ -301,7 +343,10 @@ def load_config(path: Optional[str] = "config.yaml",
 def laptop_overrides() -> Dict[str, Any]:
     """Settings for running on a laptop with a webcam and no Pi hardware."""
     return {
-        "camera": {"source": "opencv:0"},
+        # A laptop webcam is upright, 4:3 and about 78 deg diagonal
+        # (tools/calibrate_camera.py measures yours).
+        "camera": {"source": "opencv:0", "width": 640, "height": 480, "diag_fov_deg": 78.0,
+                   "rotate_deg": 0, "focus_dioptres": -1.0},
         "detector": {"backend": "ultralytics"},
         "depth": {"mode": "geometry"},
         "ultrasonic": {"enabled": False},

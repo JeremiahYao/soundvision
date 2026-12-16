@@ -2,6 +2,7 @@
 """Check each part of the SoundVision hardware on its own.
 
     python tools/check_hardware.py all          quick check of everything
+    python tools/check_hardware.py system       free memory and SD card space
     python tools/check_hardware.py camera       grab frames, report fps and field of view
     python tools/check_hardware.py hailo        list the AI HAT+ models and time them
     python tools/check_hardware.py imu          live pitch/roll (for imu.axes and offsets)
@@ -59,6 +60,10 @@ def check_camera(seconds: float = 3.0) -> bool:
         import cv2
         cv2.imwrite("camera_test.jpg", frame)
         ok("saved camera_test.jpg (delete it afterwards)")
+        if cfg.camera.rotate_deg % 360 in (90, 270):
+            other = 270 if cfg.camera.rotate_deg % 360 == 90 else 90
+            print(f"  Open it: the sky must be at the top. If it's upside down, set\n"
+                  f"  camera: rotate_deg: {other} in config.yaml.")
     except Exception:
         pass
     return True
@@ -226,17 +231,48 @@ def check_audio() -> bool:
     return True
 
 
+def check_system() -> bool:
+    print("System (memory and storage)")
+    import shutil
+    from soundvision.monitors import read_mem_available_mb
+    total = None
+    try:
+        with open("/proc/meminfo") as f:
+            total = int(f.readline().split()[1]) / 1024.0
+    except (OSError, ValueError, IndexError):
+        pass
+    free = read_mem_available_mb()
+    good = True
+    if total is None or free is None:
+        bad("could not read /proc/meminfo")
+        good = False
+    else:
+        (ok if free >= 300 else bad)(f"RAM {total:.0f} MB, {free:.0f} MB free before SoundVision starts "
+                                    "(want 300+ on the 1 GB Pi: use Raspberry Pi OS Lite, no desktop)")
+        good = free >= 300
+    try:
+        with open("/proc/swaps") as f:
+            zram = any(line.startswith("/dev/zram") for line in f)
+        (ok if zram else bad)("compressed memory (zram) " + ("on" if zram else "off: run deploy/install.sh"))
+    except OSError:
+        pass
+    disk = shutil.disk_usage("/")
+    gb = disk.free / 1e9
+    (ok if gb >= 4 else bad)(f"SD card: {gb:.1f} GB free of {disk.total / 1e9:.0f} GB")
+    return good and gb >= 4
+
+
 CHECKS = {
     "camera": check_camera, "hailo": check_hailo, "imu": lambda: check_imu(120.0),
     "ultrasonic": lambda: check_ultrasonic(30.0), "radar": lambda: check_radar(30.0),
-    "buttons": check_buttons, "audio": check_audio,
+    "buttons": check_buttons, "audio": check_audio, "system": check_system,
 }
 
 if __name__ == "__main__":
     which = sys.argv[1] if len(sys.argv) > 1 else "all"
     if which == "all":
         results = {
-            "camera": check_camera(), "hailo": check_hailo(), "imu": check_imu(),
+            "system": check_system(), "camera": check_camera(), "hailo": check_hailo(), "imu": check_imu(),
             "ultrasonic": check_ultrasonic() if cfg.ultrasonic.enabled else True,
             "radar": check_radar() if cfg.radar.enabled else True, "audio": check_audio(),
         }

@@ -136,7 +136,7 @@ class AudioSystem:
         self.clock = clock
         self.tones = make_tones(self.sr)
         self.speech = speech or SpeechCache(self.sr, cfg.voice_path, cfg.espeak_fallback,
-                                            cfg.cache_dir)
+                                            cfg.cache_dir, cfg.unload_voice_idle_s)
         self.mixer = _Mixer(self.sr, self.tones["beep"], cfg.volume)
         self._jobs: "queue.Queue[Optional[Alert]]" = queue.Queue()
         self._stream = None

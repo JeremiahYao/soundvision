@@ -38,6 +38,17 @@ def postprocess(raw: np.ndarray, mode: str) -> np.ndarray:
     return raw
 
 
+def crop_padding(rel: np.ndarray, frame_hw: Tuple[int, int], input_hw: Tuple[int, int],
+                 scale: float, pad: Tuple[int, int]) -> np.ndarray:
+    """The part of a model output that shows the frame (not the letterbox padding)."""
+    oh, ow = rel.shape[:2]
+    fy, fx = oh / input_hw[0], ow / input_hw[1]
+    x0, y0 = int(round(pad[0] * fx)), int(round(pad[1] * fy))
+    x1 = min(ow, x0 + max(1, int(round(frame_hw[1] * scale * fx))))
+    y1 = min(oh, y0 + max(1, int(round(frame_hw[0] * scale * fy))))
+    return rel[y0:y1, x0:x1]
+
+
 class HailoDepthModel:
     def __init__(self, cfg: DepthConfig):
         from .hailo_runtime import HailoModel
@@ -49,14 +60,20 @@ class HailoDepthModel:
     def relative_depth(self, frame_bgr: np.ndarray) -> np.ndarray:
         import cv2
 
+        from .detector import letterbox
+
         in_h, in_w, _ = self.model.input_shape
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        img = cv2.resize(rgb, (in_w, in_h), interpolation=cv2.INTER_AREA)
+        # Keep the picture's shape: squeezing a portrait frame into the model's
+        # landscape input would bend every surface. Pad it instead, then cut the
+        # padding off the output so the map covers exactly the frame.
+        img, scale, (px, py) = letterbox(rgb, (in_h, in_w))
         out = self.model.infer(img)[self.out_name]
         out = np.asarray(out)
         if out.ndim == 4:
             out = out[0]
-        return postprocess(out, self.cfg.postprocess)
+        rel = postprocess(out, self.cfg.postprocess)
+        return crop_padding(rel, frame_bgr.shape[:2], (in_h, in_w), scale, (px, py))
 
     def close(self) -> None:
         self.model.close()

@@ -1,10 +1,14 @@
 # SoundVision v1 settings. Only change what you need; every other setting
 # keeps the default listed in soundvision/config.py.
 
+camera:
+  rotate_deg: 90               # board on its side (portrait); 270 if camera_test.jpg is upside down
+  focus_dioptres: 1.0          # fixed focus at 1 m (-1 = autofocus)
+
 mount:
   camera_height_m: 1.30        # lens height above the ground while standing (measure it)
   user_height_m: 1.70
-  nominal_pitch_deg: 10.0      # camera tilt used if the tilt sensor stops working
+  nominal_pitch_deg: 16.0      # camera tilt the casing is set to (used if the tilt sensor stops working)
   imu_pitch_offset_deg: 0.0    # set with: python tools/check_hardware.py imu
 
 detector:
@@ -20,11 +24,15 @@ depth:
 ultrasonic:
   enabled: true
   port: /dev/ttyAMA0           # GPIO 14/15 (pins 8/10)
-  mount_pitch_deg: 0.0         # if the sensor is mounted level while the camera tilts down 10 deg, use -10
+  mount_pitch_deg: -5.0        # beam angle relative to the camera (- = up): the casing aims it 5 deg above
+                               # the camera, i.e. 11 deg below horizontal with the camera at 16 deg
+  half_beam_deg: 30.0          # A02YYUW: 60 deg sensing angle
 
 radar:
   enabled: true                # rear radar (listed as v2 in the design doc)
   port: /dev/ttyAMA2           # GPIO 4/5 (pins 7/29)
+  mount_height_m: 1.40         # pod just below the base of the neck (simulator only)
+  mount_pitch_deg: -5.0        # aimed 5 deg up (simulator only)
 
 imu:
   enabled: true
