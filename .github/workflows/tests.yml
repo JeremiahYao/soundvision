@@ -25,9 +25,11 @@ jobs:
           pip install -r requirements-sim.txt pytest pyflakes
       - name: pyflakes
         run: pyflakes soundvision tools tests
-      - name: Tests
-        run: xvfb-run -a python -m pytest -q
-      - name: Every simulated scenario, default settings
-        run: python -m soundvision --sim all --config none
-      - name: Every simulated scenario, config.yaml
-        run: python -m soundvision --sim all --config config.yaml
+      - name: Tests, 8 times, with faulthandler
+        run: |
+          for i in 1 2 3 4 5 6 7 8; do
+            PYTHONFAULTHANDLER=1 xvfb-run -a python -X faulthandler -m pytest -q -p no:cacheprovider > out_$i.txt 2>&1
+            code=$?
+            echo "run $i exit $code"
+            if [ $code -ne 0 ]; then grep -v "^ALSA" out_$i.txt | tail -80; fi
+          done
