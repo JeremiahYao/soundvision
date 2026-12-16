@@ -133,6 +133,9 @@ class SystemStatus:
     hot: bool = False
     undervoltage: bool = False
     low_memory: bool = False
+    # 0 = fine, 1 = tight (< 2 x mem_warn_mb), 2 = low (< mem_warn_mb),
+    # 3 = critical (< mem_warn_mb / 2). See Pipeline.save_memory().
+    memory_level: int = 0
     slow: bool = False
     fps: float = 0.0
     temperature_c: Optional[float] = None

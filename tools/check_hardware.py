@@ -10,6 +10,16 @@
     python tools/check_hardware.py radar        live rear targets
     python tools/check_hardware.py buttons      press the buttons
     python tools/check_hardware.py audio        tones and a spoken sentence, left then right
+    python tools/check_hardware.py soak 15      15 minutes of the full pipeline: memory, power, heat, fps
+    python tools/check_hardware.py lights 30    30 s of traffic light detection, zoom off vs on
+    python tools/check_hardware.py distance     lines on the floor at 1-5 m (distance_check.jpg)
+    python tools/check_hardware.py radar 120 --log radar.csv   log every rear target
+
+Options:
+    --laptop        no Pi: webcam (or --video FILE) and fake sensors
+    --video FILE    read camera frames from a video file
+    --config FILE   settings file (default config.yaml)
+    --log FILE      radar: write every target to this CSV (see tools/radar_report.py)
 """
 from __future__ import annotations
 
@@ -20,9 +30,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from soundvision.config import load_config  # noqa: E402
+from soundvision.config import laptop_overrides, load_config  # noqa: E402
 
 cfg = load_config("config.yaml")
+LAPTOP = False        # set by --laptop / --video: fake sensors instead of the Pi's
 
 
 def ok(msg):
@@ -166,14 +177,26 @@ def check_ultrasonic(seconds: float = 2.0) -> bool:
     return True
 
 
-def check_radar(seconds: float = 2.0) -> bool:
-    print("Rear radar (HLK-LD2450)")
+def check_radar(seconds: float = 2.0, log_path: str = "", fake: bool = False) -> bool:
+    print("Rear radar (HLK-LD2450)" + (" - FAKE: someone walking 0.5-8 m behind" if fake else ""))
     from soundvision.sensors.radar import Radar
+    stream = None
     try:
-        r = Radar(cfg.radar).start()
+        if fake:
+            from soundvision.fakes import FakeRadarStream
+            r = Radar(cfg.radar)
+            stream = FakeRadarStream(r).start()
+        else:
+            r = Radar(cfg.radar).start()
     except Exception as exc:
         bad(f"{exc} (enable the second UART; see README wiring)")
         return False
+    logger = None
+    if log_path:
+        from soundvision.radarlog import RadarLogger
+        logger = RadarLogger(log_path, t0=time.monotonic())
+        r.listeners.append(logger)
+        print(f"  logging every target to {log_path} (then: python tools/radar_report.py {log_path})")
     try:
         end = time.monotonic() + seconds
         while time.monotonic() < end:
@@ -187,7 +210,14 @@ def check_radar(seconds: float = 2.0) -> bool:
         pass
     print()
     working = r.is_working(time.monotonic())
+    if stream is not None:
+        stream.stop()
     r.stop()
+    if logger is not None:
+        logger.close()
+        from soundvision.radarlog import analyse, read_log
+        for line in analyse(read_log(log_path)).lines():
+            print("  " + line)
     (ok if working else bad)("frames arriving" if working else "no frames: check wiring, port, 256000 baud")
     return working
 
@@ -259,7 +289,178 @@ def check_system() -> bool:
     disk = shutil.disk_usage("/")
     gb = disk.free / 1e9
     (ok if gb >= 4 else bad)(f"SD card: {gb:.1f} GB free of {disk.total / 1e9:.0f} GB")
+    for line in power_supply_lines():
+        print(line)
     return good and gb >= 4
+
+
+def power_supply_lines(root: str = "/proc/device-tree/chosen/power") -> list:
+    """What the Pi 5 negotiated with the power supply (Raspberry Pi documentation,
+    'Power supplies and Raspberry Pi OS'). On a power bank that can't offer
+    5 V 5 A the Pi limits all USB devices together to 600 mA."""
+    from soundvision.monitors import read_throttled
+
+    def read_be(name):
+        try:
+            data = (Path(root) / name).read_bytes()
+            return int.from_bytes(data[:4], "big")
+        except (OSError, ValueError):
+            return None
+    out = []
+    current = read_be("max_current")
+    high = read_be("usb_max_current_enable")
+    if current is None:
+        out.append("  n/a   power supply details (not a Pi 5)")
+    else:
+        out.append(f"  info  power supply offers {current / 1000:.1f} A at 5 V")
+        if high:
+            out.append("  info  USB ports may draw 1.6 A in total")
+        else:
+            out.append("  info  USB ports limited to 600 mA in total (normal on a power bank: the USB "
+                       "sound card needs about 100 mA)")
+    thr = read_throttled()
+    if thr is not None:
+        (bad if thr & 0x10000 else ok)("under-voltage since boot" if thr & 0x10000 else
+                                       "no under-voltage since boot")
+    return out
+
+
+def _camera():
+    from soundvision.capture import make_camera
+    return make_camera(cfg.camera).start()
+
+
+def _pose_now(seconds: float = 1.0):
+    """Average tilt over `seconds` from the IMU (fake on a laptop), else the nominal tilt."""
+    from soundvision.sensors.imu import MPU6050, PoseSource
+    from soundvision.types import Pose
+    imu = None
+    try:
+        if LAPTOP or not cfg.imu.enabled:
+            from soundvision.fakes import FakeImu
+            imu = FakeImu(cfg.mount, bounce_deg=0.0)
+        else:
+            imu = MPU6050(cfg.imu, cfg.mount).start()
+    except Exception as exc:
+        bad(f"tilt sensor not working ({exc}); using the nominal {cfg.mount.nominal_pitch_deg:g} deg")
+    src = PoseSource(cfg.mount, imu)
+    pitches, rolls = [], []
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        p = src.get(time.monotonic())
+        pitches.append(p.pitch_rad)
+        rolls.append(p.roll_rad)
+        time.sleep(0.05)
+    if imu is not None and hasattr(imu, "stop"):
+        imu.stop()
+    return Pose(sum(pitches) / len(pitches), sum(rolls) / len(rolls), from_imu=imu is not None)
+
+
+def check_distance(frame=None, pose=None, out: str = "distance_check.jpg") -> bool:
+    print("Distance lines (stand straight on flat floor, tape at 1-5 m)")
+    import cv2
+    from soundvision.distancecheck import advice, draw
+    from soundvision.geometry import CameraModel, GroundModel
+    if pose is None:
+        pose = _pose_now()
+    if frame is None:
+        try:
+            cam = _camera()
+        except Exception as exc:
+            bad(f"cannot start camera: {exc}")
+            return False
+        frame = None
+        for _ in range(10):                       # let the exposure settle
+            f, _ = cam.latest(1.0)
+            frame = f if f is not None else frame
+        cam.stop()
+        if frame is None:
+            bad("no frames")
+            return False
+    model = CameraModel(frame.shape[1], frame.shape[0], cfg.camera.diag_fov_deg, cfg.camera.calibration_file)
+    ground = GroundModel(model, cfg.mount.camera_height_m)
+    ground.set_pose(pose)
+    pitch = math.degrees(pose.pitch_rad)
+    if not (cfg.mount.pitch_min_deg <= pitch <= cfg.mount.pitch_max_deg):
+        bad(f"tilt {pitch:.1f} deg is outside {cfg.mount.pitch_min_deg:g}-{cfg.mount.pitch_max_deg:g} deg: "
+            "fix the mount first")
+    cv2.imwrite(out, draw(frame, ground))
+    ok(f"saved {out}: the yellow lines should sit on the tape (delete it afterwards)")
+    for line in advice(ground, cfg.mount.camera_height_m, pitch):
+        print("  " + line)
+    return True
+
+
+def check_lights(seconds: float = 30.0, detector=None, camera=None, pose=None,
+                 out: str = "light_zoom.jpg"):
+    """Detector on live frames with and without the traffic light zoom."""
+    print(f"Traffic light zoom: {seconds:g} s of frames, detector with and without the zoom")
+    import cv2
+    from soundvision.geometry import CameraModel
+    from soundvision.lightcheck import LiveLightCheck
+    if detector is None:
+        from soundvision.detector import make_detector
+        try:
+            detector = make_detector(cfg.detector)
+        except Exception as exc:
+            if not LAPTOP:
+                bad(f"detector not available: {exc}")
+                return False
+            from soundvision.fakes import SizeLimitedLightDetector
+            print(f"  no detector here ({exc}): using the stand-in that only finds the "
+                  "simulator's traffic lights (pip install ultralytics for a real one)")
+            detector = SizeLimitedLightDetector()
+    if pose is None:
+        pose = _pose_now(0.5)
+    own_camera = camera is None
+    if own_camera:
+        try:
+            camera = _camera()
+        except Exception as exc:
+            bad(f"cannot start camera: {exc}")
+            return False
+    model = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
+    chk = LiveLightCheck(detector, model, cfg)
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        f, _ = camera.latest(1.0)
+        if f is None:
+            if getattr(camera, "finished", False):
+                break
+            continue
+        chk.frame(f, pose)
+    if own_camera:
+        camera.stop()
+    r = chk.report()
+    if not r["frames"]:
+        bad("no frames")
+        return False
+    ok(f"{r['frames']} frames; detector {r['detector_ms']} ms, zoom look {r['zoom_ms']} ms")
+    ok(f"detector frame rate: {r['fps_without_zoom']} fps without the zoom, "
+       f"{r['fps_with_zoom']} fps with it (one zoom look every {cfg.modules.light_zoom_every} frames)")
+    ok(f"traffic lights found: {r['lights_without_zoom']} without the zoom "
+       f"(in {r['frames_with_a_light_without_zoom']} frames), {r['lights_with_zoom']} with it "
+       f"(in {r['frames_with_a_light_with_zoom']} frames)")
+    if chk.best is not None:
+        cv2.imwrite(out, chk.best[1])
+        ok(f"saved {out}: the zoomed area, enlarged 2x, lights boxed (delete it afterwards)")
+    return r
+
+
+def check_soak(minutes: float = 15.0, every_s: float = 5.0, audio=None, detector=None) -> bool:
+    print(f"Soak test: the full pipeline for {minutes:g} minutes"
+          + (" (laptop: fake sensors)" if LAPTOP else " - run it on the power bank"))
+    from soundvision.app import run_live
+    from soundvision.soak import SoakLogger, default_path, verdict
+    logger = SoakLogger(default_path(cfg.system.log_dir), every_s)
+    run_live(cfg, hooks=[logger], max_seconds=minutes * 60.0, fake_sensors=LAPTOP,
+             audio=audio, detector=detector)
+    passed, lines = verdict(logger.rows, cfg)
+    print(f"Soak result ({len(logger.rows)} rows in {logger.path}):")
+    for line in lines:
+        print("  " + line)
+    print("  " + ("PASS" if passed else "FAIL"))
+    return passed
 
 
 CHECKS = {
@@ -268,17 +469,51 @@ CHECKS = {
     "buttons": check_buttons, "audio": check_audio, "system": check_system,
 }
 
-if __name__ == "__main__":
-    which = sys.argv[1] if len(sys.argv) > 1 else "all"
-    if which == "all":
+
+def main(argv=None) -> int:
+    import argparse
+    global cfg, LAPTOP
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("check", nargs="?", default="all")
+    ap.add_argument("amount", nargs="?", type=float,
+                    help="seconds (radar, lights, imu, ultrasonic) or minutes (soak)")
+    ap.add_argument("--laptop", action="store_true", help="no Pi: webcam and fake sensors")
+    ap.add_argument("--video", help="camera frames from this video file (implies --laptop)")
+    ap.add_argument("--config", default="config.yaml")
+    ap.add_argument("--log", default="", help="radar: CSV of every target")
+    ap.add_argument("--every", type=float, default=5.0, help="soak: seconds between rows")
+    a = ap.parse_args(argv)
+    LAPTOP = a.laptop or bool(a.video)
+    cfg = load_config(a.config, laptop_overrides(a.video) if LAPTOP else None)
+    if LAPTOP:
+        cfg.system.systemd_watchdog = False
+        cfg.system.show_hud = False
+    n = a.amount
+    if a.check == "all":
         results = {
             "system": check_system(), "camera": check_camera(), "hailo": check_hailo(), "imu": check_imu(),
             "ultrasonic": check_ultrasonic() if cfg.ultrasonic.enabled else True,
             "radar": check_radar() if cfg.radar.enabled else True, "audio": check_audio(),
         }
         print("\nSummary: " + ", ".join(f"{k} {'OK' if v else 'FAIL'}" for k, v in results.items()))
-        sys.exit(0 if all(results.values()) else 1)
-    if which not in CHECKS:
+        return 0 if all(results.values()) else 1
+    if a.check == "soak":
+        return 0 if check_soak(n or 15.0, a.every) else 1
+    if a.check == "lights":
+        return 0 if check_lights(n or 30.0) else 1
+    if a.check == "distance":
+        return 0 if check_distance() else 1
+    if a.check == "radar":
+        return 0 if check_radar(n or 30.0, a.log, fake=LAPTOP) else 1
+    if a.check == "imu" and n:
+        return 0 if check_imu(n) else 1
+    if a.check == "ultrasonic" and n:
+        return 0 if check_ultrasonic(n) else 1
+    if a.check not in CHECKS:
         print(__doc__)
-        sys.exit(2)
-    sys.exit(0 if CHECKS[which]() else 1)
+        return 2
+    return 0 if CHECKS[a.check]() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

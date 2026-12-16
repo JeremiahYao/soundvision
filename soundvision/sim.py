@@ -513,6 +513,11 @@ def scenarios() -> Dict[str, Scenario]:
                  duration=4.0, user_speed=1.0,
                  rear=[RearObject(distance=6.0, lateral=0.3, closing=3.5, appear_at=0.5)],
                  expect=["approaching from behind"]),
+        Scenario("rear_bicycle_fast", "A bicycle at 7 m/s from behind: it moves about 0.7 m "
+                 "between two radar reports, so it must still be followed.",
+                 duration=3.0, user_speed=1.0,
+                 rear=[RearObject(distance=6.0, lateral=0.3, closing=7.0, appear_at=0.5)],
+                 expect=["approaching from behind"]),
         Scenario("traffic_light", "Standing at a crossing; the light changes red to green.",
                  duration=6.0, user_speed=0.0,
                  objects=[SimObject(9, 6.0, 0.3, width=0.35, height=0.9, bottom=2.0,

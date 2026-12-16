@@ -5,6 +5,9 @@
   --video FILE          like --laptop but from a video file
   --sim NAME|all|list   scripted scenarios with simulated sensors (no hardware)
   --show                open the debug window
+  --record              also record a small video + sensor readings (off by default;
+                        recordings show people: delete them once checked)
+  --replay FOLDER       run the pipeline again on a recording (on a laptop)
   --config FILE         settings file (default config.yaml)
 """
 from __future__ import annotations
@@ -17,10 +20,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
 from .config import Config, laptop_overrides, load_config
-from .geometry import CameraModel
 from .types import Alert, Priority
 
 log = logging.getLogger("soundvision")
@@ -36,6 +38,11 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--depth", choices=["geometry", "hailo"], help="distance mode")
     p.add_argument("--no-radar", action="store_true")
     p.add_argument("--quiet-log", action="store_true", help="only log warnings")
+    p.add_argument("--record", action="store_true",
+                   help="record video and sensor readings to record.dir (see soundvision/recording.py)")
+    p.add_argument("--replay", metavar="FOLDER", help="run the pipeline on a recording")
+    p.add_argument("--detector", action="store_true",
+                   help="replay: run the detector on the video instead of using the recorded boxes")
     return p.parse_args(argv)
 
 
@@ -54,91 +61,55 @@ def setup_logging(cfg: Config, quiet: bool) -> None:
 # ---------------------------------------------------------------------------
 # Live run (Pi or laptop)
 
-def run_live(cfg: Config) -> int:
-    from .audio import make_audio
-    from .capture import make_camera
-    from .depth import DepthPipeline, HailoDepthModel
-    from .detector import make_detector
-    from .pipeline import Pipeline
-    from .sensors.buttons import KEY_EVENTS, ButtonEvents, GpioButtons
-    from .sensors.imu import MPU6050, PoseSource
-    from .sensors.radar import Radar
-    from .sensors.ultrasonic import Ultrasonic
+def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
+             fake_sensors: bool = False, detector=None, audio=None) -> int:
+    """The device's main loop (soundvision/live.py builds the parts).
+
+    hooks: objects with on_start(live), on_step(live, frame, res, now) and
+    on_stop(live), used by the soak test and the recorder. max_seconds stops
+    the loop after that long (soak test). fake_sensors: stand-ins for sensors
+    that are switched off (laptop runs)."""
+    from .live import Live
+    from .sensors.buttons import KEY_EVENTS
     from .watchdog import CrashMarker, Watchdog
 
-    start = time.monotonic()
     watchdog = Watchdog(cfg.system.systemd_watchdog)
     marker = CrashMarker(cfg.system.log_dir)
     crashed_before = marker.previous_run_crashed()
     marker.set()
-
-    audio = make_audio(cfg.audio).start()
-    audio.tone("starting")
-
-    started: list = []
-
-    def try_start(name, factory):
-        try:
-            obj = factory()
-            started.append(obj)
-            return obj
-        except Exception as exc:
-            log.error("%s not available: %s", name, exc)
-            return None
-
-    camera_model = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg,
-                               cfg.camera.calibration_file)
-    imu = try_start("IMU", lambda: MPU6050(cfg.imu, cfg.mount).start()) if cfg.imu.enabled else None
-    ultra = try_start("ultrasonic", lambda: Ultrasonic(cfg.ultrasonic).start()) if cfg.ultrasonic.enabled else None
-    radar = try_start("radar", lambda: Radar(cfg.radar).start()) if cfg.radar.enabled else None
-    events = ButtonEvents()
-    if cfg.buttons.enabled:
-        try_start("buttons", lambda: GpioButtons(cfg.buttons, events).start())
-
-    from .detector import NullDetector
-    from .capture import NoCamera
-
-    problems: List[str] = []
-    try:
-        detector = make_detector(cfg.detector)
-    except Exception as exc:
-        log.error("detector not available: %s", exc)
-        detector = NullDetector()
-        problems.append("object detection not available")
-    depth = None
-    if cfg.depth.mode == "hailo":
-        model = try_start("depth model", lambda: HailoDepthModel(cfg.depth))
-        if model is not None:
-            depth = DepthPipeline(cfg.depth, cfg.corridor, cfg.mount, model)
-
-    try:
-        camera = make_camera(cfg.camera).start()
-    except Exception as exc:
-        log.error("camera not available: %s", exc)
-        camera = NoCamera()
-    pipe = Pipeline(cfg, camera_model, detector, audio, PoseSource(cfg.mount, imu), start,
-                    depth=depth, ultrasonic=ultra, radar=radar, buttons=events)
+    live = Live(cfg, fake_sensors=fake_sensors, detector=detector, audio=audio)
+    pipe, audio, camera = live.pipe, live.audio, live.camera
 
     stop = {"flag": False}
 
     def handle_signal(signum, frame):
         stop["flag"] = True
 
-    signal.signal(signal.SIGTERM, handle_signal)
-    signal.signal(signal.SIGINT, handle_signal)
+    try:
+        signal.signal(signal.SIGTERM, handle_signal)
+        signal.signal(signal.SIGINT, handle_signal)
+    except ValueError:
+        pass                                    # not the main thread (tests)
 
-    for words in problems:
+    for words in live.problems:
         pipe.say(Alert(Priority.SYSTEM, "startup", [words], tone="system",
                        created=time.monotonic()), time.monotonic())
+    for h in hooks:
+        h.on_start(live)
     first = True
     exit_code = 0
+    end = None if max_seconds is None else live.start + max_seconds
     try:
         while not stop["flag"]:
             frame, stamp = camera.latest(timeout=1.0)
             now = time.monotonic()
             if frame is None and camera.finished:
                 break
+            if end is not None and now >= end:
+                break
             res = pipe.step(frame, now)
+            for h in hooks:
+                h.on_step(live, frame, res, now)
             watchdog.ping()
             if first and frame is not None:
                 first = False
@@ -147,13 +118,14 @@ def run_live(cfg: Config) -> int:
                 pipe.say(Alert(Priority.SYSTEM, "ready", words, created=now), now)
                 watchdog.ready()
                 log.info("ready (detector=%s, depth=%s, imu=%s, ultrasonic=%s, radar=%s)",
-                         cfg.detector.backend, "on" if depth else "off", bool(imu), bool(ultra), bool(radar))
+                         cfg.detector.backend, "on" if live.depth else "off", bool(live.imu),
+                         bool(live.ultra), bool(live.radar))
                 from .monitors import read_mem_available_mb
                 mem = read_mem_available_mb()
                 if mem is not None:
                     log.info("free memory after start-up: %.0f MB", mem)
             if cfg.system.show_hud and frame is not None:
-                if not _show_hud(cfg, pipe, frame, res, events, KEY_EVENTS):
+                if not _show_hud(cfg, pipe, frame, res, live.events, KEY_EVENTS):
                     break
             if pipe.engine.shutdown_requested:
                 audio.wait_idle(3.0)
@@ -171,16 +143,12 @@ def run_live(cfg: Config) -> int:
         exit_code = 1
     finally:
         watchdog.stopping()
-        camera.stop()
-        for obj in started:
+        for h in hooks:
             try:
-                obj.stop() if hasattr(obj, "stop") else obj.close()
+                h.on_stop(live)
             except Exception:
-                pass
-        if detector is not None:
-            detector.close()
-        pipe.close()
-        audio.stop()
+                log.exception("hook failed while stopping")
+        live.stop()
         if exit_code == 0:
             marker.clear()
         try:
@@ -274,9 +242,8 @@ def main(argv=None) -> int:
     args = parse_args(argv)
     overrides = {}
     if args.laptop or args.video:
-        overrides = laptop_overrides()
-        if args.video:
-            overrides["camera"] = {"source": args.video}
+        # a video is read upright at its own size (it used to be turned on its side)
+        overrides = laptop_overrides(args.video)
     if args.sim:
         overrides = {"detector": {"backend": "sim"}, "imu": {"enabled": False},
                      "buttons": {"enabled": False}}
@@ -290,4 +257,38 @@ def main(argv=None) -> int:
     setup_logging(cfg, args.quiet_log or bool(args.sim))
     if args.sim:
         return run_sim(args.sim, cfg, args.show)
-    return run_live(cfg)
+    if args.replay:
+        return run_replay(args.replay, cfg, args.detector)
+    hooks = []
+    if args.record:
+        from .recording import Recorder
+        hooks.append(Recorder(cfg))
+    return run_live(cfg, hooks=hooks)
+
+
+def run_replay(folder: str, cfg: Config, use_detector: bool = False) -> int:
+    """Print what is said on the recording now, next to what was said then,
+    and check expect.yaml if the folder has one."""
+    from .recording import Replay, load_expect
+    detector = None
+    if use_detector:
+        from .detector import make_detector
+        detector = make_detector(cfg.detector)
+    rp = Replay(folder, cfg, detector=detector).run()
+    rp.close()
+    now = [(t, f"{k:7s} {txt}") for t, k, txt in rp.spoken()]
+    then = [(t, f"{k:7s} {txt}") for t, k, txt in rp.recorded_alerts]
+    print(f"Replay of {folder}: {len(rp.steps)} steps, "
+          f"{float(rp.steps[-1]['time_s']) - float(rp.steps[0]['time_s']):.1f} s" if rp.steps else "no steps")
+    print(f"  {'time':>7}  {'said on the walk':40s}  said now")
+    for t in sorted({round(t, 1) for t, _ in now + then}):
+        a = [x for tt, x in then if round(tt, 1) == t]
+        b = [x for tt, x in now if round(tt, 1) == t]
+        for i in range(max(len(a), len(b))):
+            print(f"  {t:7.1f}  {(a[i] if i < len(a) else ''):40s}  {b[i] if i < len(b) else ''}")
+    expect = load_expect(folder)
+    if expect is None:
+        return 0
+    ok, missing, present = rp.check(expect)
+    print("PASS" if ok else f"FAIL  missing {missing}  said but should not be {present}")
+    return 0 if ok else 1

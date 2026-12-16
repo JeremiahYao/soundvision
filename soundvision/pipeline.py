@@ -65,6 +65,32 @@ def merge_light_detections(dets: Sequence[Detection], zoom: Sequence[Detection])
     return out
 
 
+def zoom_region(frame_hw, ground: GroundModel):
+    """(x0, y0, x1, y1) of the traffic light zoom: the middle half of the
+    frame, above the horizon. None if it would be too small."""
+    H, W = frame_hw
+    hv = float(np.clip(ground.horizon_v(), 0.25 * H, 0.75 * H))
+    x0, x1 = int(0.25 * W), int(0.75 * W)
+    y0, y1 = int(max(0.0, hv - 0.45 * H)), int(min(float(H), hv + 0.05 * H))
+    if x1 - x0 < 16 or y1 - y0 < 16:
+        return None
+    return x0, y0, x1, y1
+
+
+def zoom_lights(detector: Detector, frame: np.ndarray, ground: GroundModel) -> List[Detection]:
+    """Traffic lights found in an enlarged view of the zoom region, in
+    full-frame pixels. The detector enlarges the crop to its input size, so
+    small far-away lights become big enough."""
+    region = zoom_region(frame.shape[:2], ground)
+    if region is None:
+        return []
+    x0, y0, x1, y1 = region
+    found = detector.detect(np.ascontiguousarray(frame[y0:y1, x0:x1]))
+    return [Detection(box=(d.box[0] + x0, d.box[1] + y0, d.box[2] + x0, d.box[3] + y0),
+                      score=d.score, class_id=d.class_id)
+            for d in found if d.class_id == TRAFFIC_LIGHT_ID]
+
+
 class Pipeline:
     def __init__(self, cfg: Config, camera: CameraModel, detector: Optional[Detector],
                  audio, pose_source: PoseSource, start_time: float,
@@ -89,6 +115,8 @@ class Pipeline:
         self.monitors = Monitors(cfg.monitors, cfg.mount, start_time, read_hw=read_hw)
         self.engine = AlertEngine(cfg)
         self.frame_no = 0
+        self.memory_level = 0          # highest level reached (see save_memory)
+        self.dropped: List[str] = []   # features switched off to save memory or after an error
         self.last: Optional[StepResult] = None
         self.recent: List[Alert] = []
         self._dets: List[Detection] = []
@@ -144,15 +172,25 @@ class Pipeline:
 
         events = []
         if frame is not None:
+            # Extras: if one fails (even for lack of memory), switch it off and
+            # carry on with the obstacle warnings.
             if self.lights is not None:
-                ev = self.lights.update(tracks, frame, now)
-                if ev:
-                    events.append(ev)
+                try:
+                    ev = self.lights.update(tracks, frame, now)
+                    if ev:
+                        events.append(ev)
+                except Exception as exc:
+                    self._drop("traffic lights", exc)
             if self.patterns is not None:
-                mask = [t.det.box for t in tracks]
-                events.extend(self.patterns.update(frame, self.ground, mask, now))
+                try:
+                    mask = [t.det.box for t in tracks]
+                    events.extend(self.patterns.update(frame, self.ground, mask, now))
+                except Exception as exc:
+                    self._drop("steps and zebra crossings", exc)
 
         status = self.monitors.update(now, frame, pose)
+        if status.memory_level > self.memory_level:
+            self.save_memory(status.memory_level)
         alerts, beep = self.engine.update(scene, status, events, now)
 
         for ev in self.buttons.drain():
@@ -170,24 +208,57 @@ class Pipeline:
         self.last = StepResult(scene, status, alerts, beep, tracks, depth_res, list(dets))
         return self.last
 
+    def save_memory(self, level: int) -> None:
+        """Drop extras as free memory runs short, least important first, so the
+        obstacle warnings (detector, tracker, ultrasonic, radar, alerts) are the
+        last thing left. Levels only go up: a dropped feature stays off until
+        SoundVision restarts. The monitors say "memory low, obstacle warnings
+        only" from level 2."""
+        if level <= self.memory_level:
+            return
+        self.memory_level = level
+        if level >= 1:
+            if self.cfg.modules.light_zoom:
+                self.cfg.modules.light_zoom = False
+                self._zoom_dets = []
+                self.dropped.append("traffic light zoom")
+            saver = getattr(self.audio, "save_memory", None)
+            if saver is not None:
+                saver(level)
+        if level >= 2:
+            if self.lights is not None:
+                self.lights = None
+                self.dropped.append("traffic lights")
+            if self.patterns is not None:
+                self.patterns = None
+                self.dropped.append("steps and zebra crossings")
+            if self.depth is not None:
+                try:
+                    self.depth.close()
+                except Exception:
+                    pass
+                self.depth = None
+                self.dropped.append("depth model")
+        if level >= 3:
+            import gc
+            gc.collect()
+        log.warning("free memory short (level %d): switched off %s", level,
+                    ", ".join(self.dropped) or "nothing yet")
+
+    def _drop(self, name: str, exc: Exception) -> None:
+        log.error("%s failed and is switched off: %s", name, exc)
+        if name == "traffic lights":
+            self.lights = None
+        elif name == "steps and zebra crossings":
+            self.patterns = None
+        self.dropped.append(name)
+
     def _zoom_for_lights(self, frame: np.ndarray) -> List[Detection]:
-        """Traffic lights found in an enlarged view of the middle of the frame,
-        above the horizon, in full-frame pixels. The detector enlarges the
-        crop to its input size, so small far-away lights become big enough."""
-        H, W = frame.shape[:2]
-        hv = float(np.clip(self.ground.horizon_v(), 0.25 * H, 0.75 * H))
-        x0, x1 = int(0.25 * W), int(0.75 * W)
-        y0, y1 = int(max(0.0, hv - 0.45 * H)), int(min(float(H), hv + 0.05 * H))
-        if x1 - x0 < 16 or y1 - y0 < 16:
-            return []
         try:
-            found = self.detector.detect(np.ascontiguousarray(frame[y0:y1, x0:x1]))
+            return zoom_lights(self.detector, frame, self.ground)
         except Exception as exc:
             log.warning("traffic light zoom failed: %s", exc)
             return []
-        return [Detection(box=(d.box[0] + x0, d.box[1] + y0, d.box[2] + x0, d.box[3] + y0),
-                          score=d.score, class_id=d.class_id)
-                for d in found if d.class_id == TRAFFIC_LIGHT_ID]
 
     def say(self, alert: Alert, now: float) -> None:
         self.audio.play(alert)

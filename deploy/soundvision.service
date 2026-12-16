@@ -16,6 +16,10 @@ RestartSec=2
 WatchdogSec=15
 TimeoutStartSec=120
 Nice=-5
+# If memory runs out, the kernel stops other programs before this one. If it
+# still has to stop SoundVision, systemd restarts it and it says
+# "soundvision restarted".
+OOMScoreAdjust=-500
 
 [Install]
 WantedBy=multi-user.target

@@ -199,6 +199,9 @@ class SpeechCache:
         self._mem: Dict[str, np.ndarray] = {}
         self._lock = threading.Lock()
         self._synth_lock = threading.Lock()
+        # Set when memory runs short: the voice is not loaded again.
+        self.voice_locked = False
+        self._fallback = None
 
     @property
     def available(self) -> bool:
@@ -228,9 +231,17 @@ class SpeechCache:
                 return clip
             except Exception:
                 pass
+        backend = self.backend
+        if self.voice_locked and hasattr(backend, "unload"):
+            # Memory is short: don't load the big voice again. espeak-ng (a small
+            # separate program) says new phrases instead; without it they are
+            # skipped, but every warning phrase is already saved.
+            backend = self._small_backend()
+            if backend is None:
+                return None
         with self._synth_lock:
             try:
-                x, sr = self.backend.synth(text)
+                x, sr = backend.synth(text)
             except Exception as exc:
                 log.warning("speech synthesis failed for %r: %s", text, exc)
                 return None
@@ -238,6 +249,30 @@ class SpeechCache:
                 self._last_synth = time.monotonic()
         self._schedule_unload()
         return self._store(text, x, sr)
+
+    def _small_backend(self):
+        if self._fallback is None:
+            try:
+                self._fallback = EspeakBackend()
+            except Exception:
+                self._fallback = False
+        return self._fallback or None
+
+    def save_memory(self, level: int, keep: Iterable[str] = ()) -> None:
+        """Level 1+: unload the voice now and keep it unloaded. Level 3: keep only
+        the `keep` phrases in memory (the rest are reloaded from disk if needed)."""
+        if level >= 1 and not self.voice_locked:
+            self.voice_locked = True
+            if self._unload_timer is not None:
+                self._unload_timer.cancel()
+            if hasattr(self.backend, "unload"):
+                with self._synth_lock:
+                    self.backend.unload()
+        if level >= 3:
+            keep = {k.strip().lower() for k in keep}
+            with self._lock:
+                self._mem = {k: v for k, v in self._mem.items() if k in keep}
+            gc.collect()
 
     def _schedule_unload(self) -> None:
         if self.unload_idle_s <= 0 or not hasattr(self.backend, "unload"):
@@ -295,6 +330,18 @@ class SpeechCache:
         return th
 
 
+def essential_phrases() -> list:
+    """What must still be said when memory is nearly gone."""
+    from ..types import SPOKEN_LABELS
+
+    words = set(SPOKEN_LABELS.values()) | {"obstacle", "something"}
+    words |= {"stop", "at head height", "ahead", "ahead left", "ahead right", "behind you",
+              "very close", "near", "far", "approaching", "from behind", "memory low",
+              "obstacle warnings only", "view blocked", "camera not working", "power low",
+              "system error", "restarting", "soundvision restarted", "shutting down"}
+    return sorted(words)
+
+
 def common_phrases() -> list:
     from ..types import SPOKEN_LABELS
 
@@ -306,6 +353,7 @@ def common_phrases() -> list:
               "view unclear", "clean the lens", "low light", "system slow", "device hot",
               "reduced performance", "power low", "memory low", "adjust device", "camera not working",
               "battery", "battery estimate", "quiet mode on", "quiet mode off",
+              "obstacle warnings only",
               "nothing recognised ahead", "shutting down", "soundvision ready",
               "soundvision restarted", "object detection not available",
               "system error", "restarting"}

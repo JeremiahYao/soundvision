@@ -198,6 +198,13 @@ class RadarConfig:
     # ...and would reach the user within this many seconds.
     alert_ttc_s: float = 3.0
     stale_s: float = 0.5
+    # A target counts only once it has been followed over at least this many
+    # reports (about 10 a second) and its distance changes smoothly (straight-
+    # line fit within max_jitter_m). Very brief or jumpy targets are rain,
+    # leaves, or the wearer's own arm. A longer wait would cost warning time:
+    # a bicycle at 5 m/s gets about 1 s of warning as it is.
+    min_track_points: int = 3
+    max_jitter_m: float = 0.25
 
 
 @dataclass
@@ -310,7 +317,13 @@ class MonitorConfig:
     battery_usable_fraction: float = 0.8
     average_power_w: float = 8.0
     battery_warn_pct: List[int] = field(default_factory=lambda: [30, 15, 5])
-    # The Pi 5 has 1 GB of RAM: say "memory low" when less than this is free.
+    # The Pi 5 has 1 GB of RAM. When free memory runs short, extras are dropped
+    # in steps so obstacle warnings keep going (Pipeline.save_memory):
+    #   below 2 x mem_warn_mb: traffic light zoom off, voice unloaded for good
+    #   below mem_warn_mb: say "memory low, obstacle warnings only"; traffic
+    #     lights, steps, zebra crossings and the depth model stop
+    #   below mem_warn_mb / 2: only the essential phrases stay in memory
+    # Dropped features stay off until SoundVision restarts.
     mem_warn_mb: float = 60.0
     adjust_hold_s: float = 3.0
 
@@ -323,6 +336,20 @@ class SystemConfig:
     # Tell systemd we are alive (only when run as a service with WatchdogSec).
     systemd_watchdog: bool = True
     show_hud: bool = False
+
+
+@dataclass
+class RecordConfig:
+    """`python -m soundvision --record` (off unless asked for): a small video
+    and the sensor readings of a walk, to replay on a laptop with --replay.
+    Recordings show people in public: delete them once checked."""
+    dir: str = "recordings"
+    fps: float = 5.0              # video frames a second (the pipeline still runs at full speed)
+    scale: float = 0.5            # video size: 0.5 x 360 x 640 = 180 x 320
+    # Recording stops (and says "recording stopped") when one recording reaches
+    # max_mb, or when the SD card has less than min_free_disk_mb left.
+    max_mb: float = 300.0         # about 1.5 hours at the defaults
+    min_free_disk_mb: float = 1000.0
 
 
 @dataclass
@@ -341,6 +368,7 @@ class Config:
     modules: ModuleConfig = field(default_factory=ModuleConfig)
     monitors: MonitorConfig = field(default_factory=MonitorConfig)
     system: SystemConfig = field(default_factory=SystemConfig)
+    record: RecordConfig = field(default_factory=RecordConfig)
 
     def to_dict(self) -> Dict[str, Any]:
         return dataclasses.asdict(self)
@@ -384,7 +412,31 @@ def load_config(path: Optional[str] = "config.yaml",
     return cfg
 
 
-def laptop_overrides() -> Dict[str, Any]:
+def video_size(path: str):
+    """(width, height) of a video file's frames, or None."""
+    try:
+        import cv2
+        cap = cv2.VideoCapture(path)
+        ok, frame = cap.read()
+        cap.release()
+        return (frame.shape[1], frame.shape[0]) if ok else None
+    except Exception:
+        return None
+
+
+def laptop_overrides(video: Optional[str] = None) -> Dict[str, Any]:
+    """Laptop settings; with `video`, read that file (upright, at its own size)
+    instead of the webcam."""
+    out = _laptop_overrides()
+    if video:
+        out["camera"] = dict(out["camera"], source=video)
+        size = video_size(video)
+        if size is not None:
+            out["camera"]["width"], out["camera"]["height"] = size
+    return out
+
+
+def _laptop_overrides() -> Dict[str, Any]:
     """Settings for running on a laptop with a webcam and no Pi hardware."""
     return {
         # A laptop webcam is upright, 4:3 and about 78 deg diagonal

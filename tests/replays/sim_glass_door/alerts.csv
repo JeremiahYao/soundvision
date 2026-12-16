@@ -1,0 +1,5 @@
+time_s,priority,key,text
+1.4667,WARNING,warn:ultrasonic:obstacle,obstacle ahead far
+1.5333,WARNING,warn:ultrasonic:obstacle,obstacle ahead near
+2.8667,WARNING,warn:ultrasonic:obstacle,obstacle ahead very close
+3.1333,URGENT,urgent:ultrasonic:obstacle,stop

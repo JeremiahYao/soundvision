@@ -190,6 +190,10 @@ class AudioSystem:
         clip = self.tones[name]
         self.mixer.submit(priority, f"tone:{name}", pan_stereo(clip, pan), self.clock(), False)
 
+    def save_memory(self, level: int) -> None:
+        from .tts import essential_phrases
+        self.speech.save_memory(level, essential_phrases())
+
     def set_beep(self, interval: Optional[float], pan: float = 0.0) -> None:
         self.mixer.set_beep(interval, pan)
 
@@ -246,6 +250,7 @@ class RecordingAudio:
         self.echo = echo
         self.beep: Optional[tuple] = None
         self._now = 0.0
+        self.memory_level = 0
 
     def set_time(self, now: float) -> None:
         self._now = now
@@ -260,6 +265,9 @@ class RecordingAudio:
 
     def tone(self, name: str, pan: float = 0.0, priority: Priority = Priority.SYSTEM) -> None:
         self.events.append((self._now, "TONE", name))
+
+    def save_memory(self, level: int) -> None:
+        self.memory_level = level
 
     def set_beep(self, interval: Optional[float], pan: float = 0.0) -> None:
         state = None if interval is None else (round(interval, 2), round(pan, 2))
