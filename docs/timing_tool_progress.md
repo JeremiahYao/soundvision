@@ -22,7 +22,7 @@ When everything is ticked, finish with a short plain-English message for a stude
 
 ## Checklist
 
-- [ ] 1. Map the time. Read pipeline.py, detector.py, hailo_runtime.py, depth.py, capture.py, app.py, live.py, fakes.py. Write a short map in the progress file of every stage a frame goes through and which parts run on the AI chip vs in Python.
+- [x] 1. Map the time. Read pipeline.py, detector.py, hailo_runtime.py, depth.py, capture.py, app.py, live.py, fakes.py. Write a short map in the progress file of every stage a frame goes through and which parts run on the AI chip vs in Python.
 - [ ] 2. Stage timer. Add soundvision/timing.py: a small timer using time.perf_counter that records named stages per frame. OFF by default. When off it must cost nothing and change nothing. When on, overhead under 0.5 ms per frame.
 - [ ] 3. Wire it in. Time these stages separately for each frame:
     - frame age: from when the camera captured the frame (capture.py timestamps) to when step() starts
@@ -47,5 +47,36 @@ When everything is ticked, finish with a short plain-English message for a stude
 - [ ] 7. README: add a short section "Measuring speed on the Pi" in plain English: the exact commands for day one (one run on the camera, one on a recorded video, geometry and hailo modes), how to read the table, and how to rerun the simulator at the measured FPS.
 - [ ] 8. Run the whole existing test suite: everything must pass. Open a PR to main titled "Timing tool: measure each pipeline step on the Pi". Do not merge it.
 
+## Map of one frame (item 1)
+
+Main loop: `app.run_live` (parts built by `live.Live`). Per loop:
+
+| # | Stage | Where | Runs on |
+|---|---|---|---|
+| 0 | Camera thread reads a frame, flips/rotates it upright, stamps it with `time.monotonic()` and overwrites the single "newest frame" slot | `capture.LatestFrameCamera._loop` (PiCamera: Picamera2 `capture_array`; laptop/video: OpenCV) | own thread; ISP + Python (cv2 rotate) |
+| 1 | Main loop waits for a frame newer than the last one | `camera.latest()` in `app.run_live` | waiting |
+| 2 | Pose from the IMU, ground model updated | `Pipeline.step`: `pose_source.get`, `ground.set_pose` | Python |
+| 3 | Monitors note the frame | `monitors.frame` | Python |
+| 4 | Detector (every `detector.every_n_frames`, default 1): BGR→RGB + letterbox resize | `detector.HailoDetector.detect` | Python (OpenCV, C inside) |
+| 5 | … Hailo inference of YOLO, **NMS on the chip** | `hailo_runtime.HailoModel.infer` | **AI chip** (+ PCIe copy) |
+| 6 | … decode the NMS-by-class output, map boxes back to frame pixels, score filter | `parse_nms_by_class` + loop in `detect` | Python |
+| 7 | Traffic-light zoom (only if `modules.light_zoom`, default off; every `light_zoom_every`): crop above the horizon, then stages 4-6 again on the crop | `pipeline.zoom_lights` | Python / **AI chip** / Python |
+| 8 | Merge zoom lights into detections; tracker update | `merge_light_detections`, `Tracker.update` | Python |
+| 9 | Depth, only in `hailo` mode (every `depth.every_n_frames`, default 2; else last result): BGR→RGB + letterbox; Hailo infer of the depth model; post-process (sigmoid), crop padding, fit scale to the ground, depth points, corridor scan, body clearance | `depth.HailoDepthModel.relative_depth`, `DepthPipeline.process` | Python / **AI chip** / Python (numpy) |
+| 10 | Ultrasonic + radar: read the latest readings (filled by their own serial threads) | `ultrasonic.reading_time/is_working/obstacle_distance`, `radar.obstacles` | Python |
+| 11 | Scene build: distances (geometry or depth), corridor, time to collision, ultrasonic hold and camera exit check | `perception.SceneBuilder.build` | Python |
+| 12 | Traffic-light module (colour of tracked lights) | `TrafficLightModule.update` | Python |
+| 13 | Ground patterns module (steps, zebra crossings: edges + model fit) | `GroundPatternModule.update` | Python (OpenCV) |
+| 14 | Monitors (fps, memory, camera, battery…) | `Monitors.update` | Python |
+| 15 | Alert engine (+ button events) | `AlertEngine.update`, `on_button` | Python |
+| 16 | Audio hand-off: `audio.play` puts the alert on a queue (urgent cached phrases go straight to the mixer), `set_beep` | `AudioSystem.play/set_beep` | Python (speech is composed in the `audio-compose` thread and played by the sound card callback, not in the loop) |
+| 17 | Hooks, watchdog ping, optional debug window | `run_live` | Python |
+
+In `geometry` mode the only AI-chip work is stage 5 (and 7 when the zoom is on). In `hailo` mode the depth model's infer (stage 9) is added; the two models share one device through the HailoRT scheduler (round robin), so one can wait for the other. Other threads compete with the loop for the CPU and the Python GIL: the camera thread, ultrasonic/radar serial readers, IMU, the audio compose thread and the sound callback.
+
+Note for frame age: the camera stamp is taken after `capture_array` returns and the frame is turned upright, not at exposure. So "frame age" is from "frame ready in Python" to `step()`; the sensor exposure and Picamera2 buffering before that (typically one frame period, about 33 ms at 30 fps) are not included.
+
 ## Log
+
+- Item 1: read the eight files and wrote the map above.
 
