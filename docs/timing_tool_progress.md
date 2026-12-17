@@ -45,7 +45,7 @@ When everything is ticked, finish with a short plain-English message for a stude
     - CSV has the expected columns; the summary maths is right on a small made-up CSV.
     - The tool runs end to end for a few seconds without any hardware (fakes or laptop mode).
 - [x] 7. README: add a short section "Measuring speed on the Pi" in plain English: the exact commands for day one (one run on the camera, one on a recorded video, geometry and hailo modes), how to read the table, and how to rerun the simulator at the measured FPS.
-- [ ] 8. Run the whole existing test suite: everything must pass. Open a PR to main titled "Timing tool: measure each pipeline step on the Pi". Do not merge it.
+- [x] 8. Run the whole existing test suite: everything must pass. Open a PR to main titled "Timing tool: measure each pipeline step on the Pi". Do not merge it.
 
 ## Map of one frame (item 1)
 
@@ -85,3 +85,4 @@ Note for frame age: the camera stamp is taken after `capture_array` returns and 
 - Item 5: `python -m soundvision --sim all --fps N` (app.py: --fps passed to run_sim/run_scenario; default stays 15). The timing summary prints this command with the measured FPS (sim_command in tools/time_pipeline.py).
 - Item 6: tests/test_timing.py (13 tests): timing on vs off gives identical alerts, times and obstacle distances (4 scenario/mode pairs); stage times <= step; off records nothing and costs < 5 us per stage, on < 0.5 ms per frame; detector prep/chip/post split with a fake Hailo model (main and zoom); CSV columns; summary maths and verdict on a made-up CSV; compare; --fps flag; the tool end to end with --laptop --video and no hardware.
 - Item 7: README section "Measuring speed on the Pi" (day-one commands: camera and video, geometry and hailo; --compare; how to read summary.md; --sim all --fps), plus the command list, project layout and test count (315). Also: --video on the Pi now resizes frames to the camera's picture size so the work per frame matches the camera.
+- Item 8: full suite 309 passed, 1 skipped (simulator app tests; pass under Python 3.12 + Tk), 2 xfailed; pyflakes clean; --sim all 38/38 with --config none and config.yaml. Opened https://github.com/JeremiahYao/soundvision/pull/9 (not merged). All items done.
