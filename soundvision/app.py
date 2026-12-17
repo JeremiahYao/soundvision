@@ -63,13 +63,15 @@ def setup_logging(cfg: Config, quiet: bool) -> None:
 # Live run (Pi or laptop)
 
 def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
-             fake_sensors: bool = False, detector=None, audio=None) -> int:
+             fake_sensors: bool = False, detector=None, audio=None, camera=None) -> int:
     """The device's main loop (soundvision/live.py builds the parts).
 
     hooks: objects with on_start(live), on_step(live, frame, res, now) and
     on_stop(live), used by the soak test and the recorder. max_seconds stops
     the loop after that long (soak test). fake_sensors: stand-ins for sensors
-    that are switched off (laptop runs)."""
+    that are switched off (laptop runs). A hook whose `done` becomes true also
+    ends the loop (tools/time_pipeline.py). camera: a frame source to use
+    instead of the configured camera."""
     from .live import Live
     from .sensors.buttons import KEY_EVENTS
     from .watchdog import CrashMarker, Watchdog
@@ -78,7 +80,7 @@ def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
     marker = CrashMarker(cfg.system.log_dir)
     crashed_before = marker.previous_run_crashed()
     marker.set()
-    live = Live(cfg, fake_sensors=fake_sensors, detector=detector, audio=audio)
+    live = Live(cfg, fake_sensors=fake_sensors, detector=detector, audio=audio, camera=camera)
     pipe, audio, camera = live.pipe, live.audio, live.camera
 
     stop = {"flag": False}
@@ -115,6 +117,8 @@ def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
             res = pipe.step(frame, now)
             for h in hooks:
                 h.on_step(live, frame, res, now)
+            if any(getattr(h, "done", False) for h in hooks):
+                break
             watchdog.ping()
             if first and frame is not None:
                 first = False

@@ -30,7 +30,7 @@ When everything is ticked, finish with a short plain-English message for a stude
     - traffic-light zoom (second detector call, if it runs), split the same way
     - tracker; depth (geometry mode, or hailo mode split into prep / AI chip / after-processing); ultrasonic + radar reads; scene build; traffic light module; ground patterns module; monitors; alert engine; audio hand-off (only the time to hand the sound over, not playback)
     - total step time, and loop time between frames (gives FPS)
-- [ ] 4. tools/time_pipeline.py. Runs the real pipeline and writes results.
+- [x] 4. tools/time_pipeline.py. Runs the real pipeline and writes results.
     - Options: --seconds (default 180), --video FILE (same footage every run, for fair before/after comparisons), --depth geometry|hailo, --laptop (no Pi, for testing now), --out FOLDER (default logs/timing/), --compare A.csv B.csv (two runs side by side).
     - Throw away the first 30 frames (warm-up).
     - Save one CSV row per frame, plus a summary.md.
@@ -81,3 +81,4 @@ Note for frame age: the camera stamp is taken after `capture_array` returns and 
 - Item 1: read the eight files and wrote the map above.
 - Item 2: added soundvision/timing.py (TIMER, off by default; stage/sub/group context managers, one row per frame). Measured here: off 0.002 ms per frame for 19 stages, on 0.012 ms.
 - Item 3: stage marks in Pipeline.step (pose, tracker, sensors, scene, lights, patterns, monitors, alerts, audio; groups detector/zoom/depth), prep/chip/post in HailoDetector.detect, the zoom crop, HailoDepthModel and DepthPipeline (post), Ultralytics as chip+post; run_live reports camera wait and frame age. Logic unchanged; existing suite passes (296 passed).
+- Item 4: added tools/time_pipeline.py (runs app.run_live with the timer on; --video feeds every frame in order, looped; CSV after 30 warm-up frames, summary.md with stage table, groups, FPS, photo-to-sound, verdict, target flags, run details, config_used.json; --compare). run_live/Live got optional `camera=` and a hook `done` flag to stop (unchanged otherwise). Tried here with --laptop --video on a simulator video.
