@@ -39,7 +39,7 @@ When everything is ticked, finish with a short plain-English message for a stude
     - Flag in the summary if FPS < 10 or photo-to-sound > 0.5 s (our design targets).
     - Also record: Pi model, CPU temperature at start and end, `vcgencmd get_throttled`, git commit, depth mode, config used, duration, so the run can be repeated. Skip Pi-only items gracefully on a laptop.
 - [x] 5. Simulator speed. The simulator assumes 15 frames/s (SimSpecs.process_fps). run_scenario() already takes fps. Add a command-line flag so it can be run at the measured speed, e.g. `python -m soundvision --sim all --fps 12.3`. Do not change the default 15. The timing summary must print this exact command with the measured FPS filled in.
-- [ ] 6. Tests: tests/test_timing.py.
+- [x] 6. Tests: tests/test_timing.py.
     - Run a sim scenario with timing on and off: the alerts, their times and the distances must be identical.
     - Stage times add up to no more than the total.
     - CSV has the expected columns; the summary maths is right on a small made-up CSV.
@@ -83,3 +83,4 @@ Note for frame age: the camera stamp is taken after `capture_array` returns and 
 - Item 3: stage marks in Pipeline.step (pose, tracker, sensors, scene, lights, patterns, monitors, alerts, audio; groups detector/zoom/depth), prep/chip/post in HailoDetector.detect, the zoom crop, HailoDepthModel and DepthPipeline (post), Ultralytics as chip+post; run_live reports camera wait and frame age. Logic unchanged; existing suite passes (296 passed).
 - Item 4: added tools/time_pipeline.py (runs app.run_live with the timer on; --video feeds every frame in order, looped; CSV after 30 warm-up frames, summary.md with stage table, groups, FPS, photo-to-sound, verdict, target flags, run details, config_used.json; --compare). run_live/Live got optional `camera=` and a hook `done` flag to stop (unchanged otherwise). Tried here with --laptop --video on a simulator video.
 - Item 5: `python -m soundvision --sim all --fps N` (app.py: --fps passed to run_sim/run_scenario; default stays 15). The timing summary prints this command with the measured FPS (sim_command in tools/time_pipeline.py).
+- Item 6: tests/test_timing.py (13 tests): timing on vs off gives identical alerts, times and obstacle distances (4 scenario/mode pairs); stage times <= step; off records nothing and costs < 5 us per stage, on < 0.5 ms per frame; detector prep/chip/post split with a fake Hailo model (main and zoom); CSV columns; summary maths and verdict on a made-up CSV; compare; --fps flag; the tool end to end with --laptop --video and no hardware.
