@@ -38,7 +38,7 @@ When everything is ticked, finish with a short plain-English message for a stude
     - One plain-English verdict line: "Python code takes X% of each frame. Even an infinitely fast C++ rewrite could save at most Y ms per frame (from A fps to B fps)."
     - Flag in the summary if FPS < 10 or photo-to-sound > 0.5 s (our design targets).
     - Also record: Pi model, CPU temperature at start and end, `vcgencmd get_throttled`, git commit, depth mode, config used, duration, so the run can be repeated. Skip Pi-only items gracefully on a laptop.
-- [ ] 5. Simulator speed. The simulator assumes 15 frames/s (SimSpecs.process_fps). run_scenario() already takes fps. Add a command-line flag so it can be run at the measured speed, e.g. `python -m soundvision --sim all --fps 12.3`. Do not change the default 15. The timing summary must print this exact command with the measured FPS filled in.
+- [x] 5. Simulator speed. The simulator assumes 15 frames/s (SimSpecs.process_fps). run_scenario() already takes fps. Add a command-line flag so it can be run at the measured speed, e.g. `python -m soundvision --sim all --fps 12.3`. Do not change the default 15. The timing summary must print this exact command with the measured FPS filled in.
 - [ ] 6. Tests: tests/test_timing.py.
     - Run a sim scenario with timing on and off: the alerts, their times and the distances must be identical.
     - Stage times add up to no more than the total.
@@ -82,3 +82,4 @@ Note for frame age: the camera stamp is taken after `capture_array` returns and 
 - Item 2: added soundvision/timing.py (TIMER, off by default; stage/sub/group context managers, one row per frame). Measured here: off 0.002 ms per frame for 19 stages, on 0.012 ms.
 - Item 3: stage marks in Pipeline.step (pose, tracker, sensors, scene, lights, patterns, monitors, alerts, audio; groups detector/zoom/depth), prep/chip/post in HailoDetector.detect, the zoom crop, HailoDepthModel and DepthPipeline (post), Ultralytics as chip+post; run_live reports camera wait and frame age. Logic unchanged; existing suite passes (296 passed).
 - Item 4: added tools/time_pipeline.py (runs app.run_live with the timer on; --video feeds every frame in order, looped; CSV after 30 warm-up frames, summary.md with stage table, groups, FPS, photo-to-sound, verdict, target flags, run details, config_used.json; --compare). run_live/Live got optional `camera=` and a hook `done` flag to stop (unchanged otherwise). Tried here with --laptop --video on a simulator video.
+- Item 5: `python -m soundvision --sim all --fps N` (app.py: --fps passed to run_sim/run_scenario; default stays 15). The timing summary prints this command with the measured FPS (sim_command in tools/time_pipeline.py).

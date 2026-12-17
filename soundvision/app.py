@@ -4,6 +4,8 @@
   --laptop              webcam + Ultralytics YOLO, no Pi hardware, debug window
   --video FILE          like --laptop but from a video file
   --sim NAME|all|list   scripted scenarios with simulated sensors (no hardware)
+  --fps N               with --sim: process N frames a second (default 15), e.g. the
+                        speed tools/time_pipeline.py measured on the Pi
   --show                open the debug window
   --record              also record a small video + sensor readings (off by default;
                         recordings show people: delete them once checked)
@@ -36,6 +38,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--video", help="run on a video file instead of the camera")
     p.add_argument("--sim", help="run a simulated scenario (name, 'all' or 'list')")
     p.add_argument("--show", action="store_true", help="show the debug window")
+    p.add_argument("--fps", type=float,
+                   help="simulator: frames processed per second (default 15); use the speed "
+                        "measured on the Pi (tools/time_pipeline.py)")
     p.add_argument("--depth", choices=["geometry", "hailo"], help="distance mode")
     p.add_argument("--no-radar", action="store_true")
     p.add_argument("--quiet-log", action="store_true", help="only log warnings")
@@ -229,7 +234,7 @@ def run_scenario(name: str, cfg: Optional[Config] = None, fps: Optional[float] =
     return passed, session.audio
 
 
-def run_sim(arg: str, cfg: Config, show: bool) -> int:
+def run_sim(arg: str, cfg: Config, show: bool, fps: Optional[float] = None) -> int:
     from .sim import scenarios
 
     names = list(scenarios())
@@ -242,7 +247,9 @@ def run_sim(arg: str, cfg: Config, show: bool) -> int:
         if n not in names:
             print(f"unknown scenario {n!r}; use --sim list")
             return 2
-    results = [run_scenario(n, cfg, show=show)[0] for n in chosen]
+    if fps:
+        print(f"Simulating {fps:g} processed frames a second")
+    results = [run_scenario(n, cfg, fps=fps, show=show)[0] for n in chosen]
     print(f"\n{sum(results)}/{len(results)} scenarios passed")
     return 0 if all(results) else 1
 
@@ -265,7 +272,7 @@ def main(argv=None) -> int:
         cfg.system.show_hud = True
     setup_logging(cfg, args.quiet_log or bool(args.sim))
     if args.sim:
-        return run_sim(args.sim, cfg, args.show)
+        return run_sim(args.sim, cfg, args.show, args.fps)
     if args.replay:
         return run_replay(args.replay, cfg, args.detector)
     hooks = []
