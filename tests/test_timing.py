@@ -2,6 +2,7 @@
 changes nothing, the numbers add up, the summary maths is right, and the tool
 runs without hardware."""
 import csv
+import importlib
 import math
 import sys
 import time
@@ -10,10 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from soundvision import timing
-from soundvision.app import parse_args, run_scenario
-from soundvision.config import load_config
-from soundvision.timing import COLUMNS, STEP_STAGES, TIMER, StageTimer
+from soundvision.timing import COLUMNS, STEP_STAGES, StageTimer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import time_pipeline as tp  # noqa: E402
@@ -21,11 +19,33 @@ import time_pipeline as tp  # noqa: E402
 SIM = {"detector": {"backend": "sim"}, "imu": {"enabled": False}, "buttons": {"enabled": False}}
 
 
+# The simulator app's tests import the soundvision modules afresh (simapp.py,
+# "Reload code"), so look them up each time instead of holding on to old ones.
+def _mod(name):
+    return importlib.import_module(name)
+
+
+def _timer():
+    return _mod("soundvision.timing").TIMER
+
+
+def run_scenario(*a, **kw):
+    return _mod("soundvision.app").run_scenario(*a, **kw)
+
+
+def load_config(*a, **kw):
+    return _mod("soundvision.config").load_config(*a, **kw)
+
+
+def parse_args(*a, **kw):
+    return _mod("soundvision.app").parse_args(*a, **kw)
+
+
 @pytest.fixture(autouse=True)
 def timer_off():
-    TIMER.stop()
+    _timer().stop()
     yield
-    TIMER.stop()
+    _timer().stop()
 
 
 def _walk(name, mode, on):
@@ -35,14 +55,15 @@ def _walk(name, mode, on):
     def each(world, pipe, frame, res, audio):
         seen.append([(o.source, round(o.forward_m, 9), round(o.lateral_m, 9)) for o in res.scene.obstacles])
 
-    TIMER.rows = []
+    timer = _timer()
+    timer.rows = []
     if on:
-        TIMER.start()
+        timer.start()
     try:
         passed, audio = run_scenario(name, cfg, echo=False, on_frame=each)
     finally:
-        rows = list(TIMER.rows)
-        TIMER.stop()
+        rows = list(timer.rows)
+        timer.stop()
     return audio.events, seen, rows
 
 
@@ -111,7 +132,7 @@ class _FakeHailo:
 
 
 def _hailo_detector():
-    from soundvision.detector import HailoDetector
+    HailoDetector = _mod("soundvision.detector").HailoDetector
     det = HailoDetector.__new__(HailoDetector)
     det.cfg = load_config(None).detector
     det.model = _FakeHailo()
@@ -123,7 +144,7 @@ def test_the_detector_is_split_into_prep_chip_and_after_processing():
     det = _hailo_detector()
     frame = np.zeros((128, 96, 3), np.uint8)
     off = det.detect(frame)
-    t = TIMER.start()
+    t = _timer().start()
     t.begin_step()
     with t.group("detector"):
         on = det.detect(frame)
@@ -229,14 +250,14 @@ def test_sim_fps_flag():
 
 
 def test_the_tool_runs_end_to_end_without_hardware(tmp_path):
-    from soundvision.audio.system import RecordingAudio
-    from soundvision.detector import NullDetector
-    from soundvision.fakes import write_sim_video
+    RecordingAudio = _mod("soundvision.audio.system").RecordingAudio
+    NullDetector = _mod("soundvision.detector").NullDetector
+    write_sim_video = _mod("soundvision.fakes").write_sim_video
     video = write_sim_video(str(tmp_path / "walk.avi"), "approach_person", seconds=2.0)
     code = tp.main(["--laptop", "--video", video, "--seconds", "2", "--out", str(tmp_path / "out"),
                     "--config", "none"], audio=RecordingAudio(), detector=NullDetector())
     assert code == 0
-    assert not timing.TIMER.on
+    assert not _timer().on
     folder, = (tmp_path / "out").iterdir()
     rows = tp.read_csv(folder / "frames.csv")
     assert len(rows) > 10

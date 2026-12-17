@@ -43,7 +43,6 @@ from typing import Dict, List, Optional, Sequence
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from soundvision import timing  # noqa: E402
 from soundvision.timing import CHIP_STAGES, COLUMNS, STEP_STAGES  # noqa: E402
 
 WARMUP_FRAMES = 30
@@ -455,6 +454,7 @@ def build_config(args):
 
 def run(args, audio=None, detector=None) -> Path:
     """One timing run; returns the folder with the results."""
+    from soundvision import timing           # looked up now: the modules may have been reloaded
     from soundvision.app import run_live
 
     cfg, overrides = build_config(args)
