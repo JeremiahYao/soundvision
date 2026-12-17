@@ -26,7 +26,7 @@ Sources for the part sizes:
   DFRobot A02YYUW: 63.3 x 29.5 x 12.6 mm body, transducers 5.5 mm proud,
     84.1 mm over the mounting tabs (caliper-measured)
   Hi-Link HLK-LD2450 manual (15 x 44 mm module)
-  APEM MJTP1212A (12 x 12 mm tactile switch, round actuator)
+  APEM MJTP1212A (12 x 12 mm tactile switch, round actuator, 7.5 mm overall)
   GoPro-style 2-finger mount: 3 mm fingers, 3.1-3.3 mm gaps, M5 thumbscrew
 Numbers marked CHECK were not on a drawing: measure the real part.
 """
@@ -113,8 +113,11 @@ CAP_D = 10.0             # round cap / square cap side
 CAP_FLANGE = 13.0
 CAP_FLANGE_T = 1.2
 CAP_PROUD = 2.5          # how far the caps stand above the top wall
-ACTUATOR_H = 3.0         # round actuator above the switch body (CHECK)
-BTN_GAP = ACTUATOR_H + 0.1   # flange underside to switch body top: the flange rests on the actuator
+ACTUATOR_H = 3.5         # round actuator above the switch body: MJTP1212A is 7.5 mm overall
+                         # (DigiKey, Master Electronics). Measure the lab's switches (CHECK).
+BTN_GAP = 3.6            # switch body top to cap flange underside: room for switches up to
+                         # 7.5 mm overall. Shorter ones: set ACTUATOR_H and reprint only the caps
+                         # (they get a stem). Taller ones: the shell changes too.
 
 # ---------------------------------------------------------------- GoPro-style mount
 GP_T = 2.9               # finger thickness (fits 3.1-3.3 gaps)
@@ -467,7 +470,7 @@ def ultrasonic_cradle():
 
 def button_cap(square: bool):
     """Printed cap: pokes 2.5 mm out of the top wall, flange inside, stem onto the switch."""
-    stem_len = BTN_GAP - ACTUATOR_H + 0.1
+    stem_len = BTN_GAP - ACTUATOR_H - 0.05   # stem stops just short of the actuator
     shaft_len = WALL + CAP_PROUD
     if square:
         shaft = box(-CAP_D / 2, CAP_D / 2, -CAP_D / 2, CAP_D / 2, 0, shaft_len)

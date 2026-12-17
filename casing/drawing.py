@@ -196,8 +196,8 @@ def main():
     y -= 0.02
     ax.text(0, y, "Check before printing everything", fontsize=12, weight="bold", va="top")
     y -= 0.035
-    for line in ["Measure the lab buttons (12 x 12 mm switches assumed): if they're",
-                 "different, the shell and caps change. Measure the A02YYUW (body",
+    for line in ["Measure the lab buttons: 12 x 12 mm body, up to 7.5 mm overall height",
+                 "(shorter is fine: reprint only the caps). Measure the A02YYUW (body",
                  "63.3 x 29.5 x 12.6 assumed) and the LD2450 (44 x 15 assumed).",
                  "Print the GoPro adapter first to test the fit on the harness buckle.",
                  "Source: casing/build_casing.py (build123d); change a number, rebuild."]:

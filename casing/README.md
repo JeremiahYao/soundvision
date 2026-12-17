@@ -119,15 +119,20 @@ These sizes weren't on a drawing; measure them before printing everything
 * **A02YYUW**: body 63.3 x 29.5 x 12.6 mm, transducers 5.5 mm proud, 84.1 mm
   over the tabs (`US_*`). If the tabs aren't on the back face, add a washer.
 * **LD2450**: 44 x 15 mm, 1 mm board (`RD_BOARD`).
-* **MJTP1212A**: round actuator 3.0 mm above the body (`ACTUATOR_H`). If the
-  caps don't click, set it and reprint only the caps.
+* **MJTP1212A**: 7.5 mm overall, from the bottom of the body to the top of the
+  round actuator (body 4.0 + actuator 3.5, `SW_BODY_H`, `ACTUATOR_H`). The shell
+  has room for switches up to 7.5 mm (`BTN_GAP`). If the lab's switches are
+  shorter, set `ACTUATOR_H` and reprint only the caps (they get a stem). If
+  they're taller, the shell changes too.
 * **GoPro fingers**: 2.9 mm thick with a 3.4 mm gap (`GP_T`, `GP_GAP`).
 * **Radar aim**: the pod tilts the radar 5° up from the strap (`RD_WEDGE`).
   Backs lean, so check with `tools/check_hardware.py radar` on the wearer.
 * **Harness strap width**: the strap tunnel takes straps up to 40 mm (`RD_STRAP`).
-* **Buttons**: the holder is for 12 x 12 mm switches like the MJTP1212A. If the
-  lab's buttons are a different size, change `SW`, `SW_BODY_H` and
-  `ACTUATOR_H` before printing the shell.
+* **Buttons**: the holder is for 12 x 12 mm switches up to 7.5 mm tall, like
+  the MJTP1212A. Measure the lab's switches before printing the shell: 12 x 12
+  mm body, and the overall height from the bottom of the body to the top of the
+  button. A different body size, or taller than 7.5 mm, means changing `SW`,
+  `SW_BODY_H` or `BTN_GAP` before printing the shell.
 * **GPIO wires**: there is 20.3 mm between the top of the AI HAT+ and the front
   wall (`GPIO_WIRE_H` reserves 18 mm of it). Wires soldered onto the GPIO pins
   fit with room for loops. Plugged jumper wires are too tight: the plug alone is
