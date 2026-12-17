@@ -113,6 +113,7 @@ CAP_D = 10.0             # round cap / square cap side
 CAP_FLANGE = 13.0
 CAP_FLANGE_T = 1.2
 CAP_PROUD = 2.5          # how far the caps stand above the top wall
+CAP_STEM_D = 3.0         # stem for shorter switches; keep it narrower than the switch's button
 ACTUATOR_H = 3.5         # round actuator above the switch body: MJTP1212A is 7.5 mm overall
                          # (DigiKey, Master Electronics). Measure the lab's switches (CHECK).
 BTN_GAP = 3.6            # switch body top to cap flange underside: room for switches up to
@@ -468,9 +469,18 @@ def ultrasonic_cradle():
     return part
 
 
+def cap_stem_len() -> float:
+    """Stem under the cap flange: stops just short of the switch's button."""
+    return BTN_GAP - ACTUATOR_H - 0.05
+
+
+def cap_has_stem() -> bool:
+    return cap_stem_len() > 0.3
+
+
 def button_cap(square: bool):
     """Printed cap: pokes 2.5 mm out of the top wall, flange inside, stem onto the switch."""
-    stem_len = BTN_GAP - ACTUATOR_H - 0.05   # stem stops just short of the actuator
+    stem_len = cap_stem_len()
     shaft_len = WALL + CAP_PROUD
     if square:
         shaft = box(-CAP_D / 2, CAP_D / 2, -CAP_D / 2, CAP_D / 2, 0, shaft_len)
@@ -478,8 +488,8 @@ def button_cap(square: bool):
     else:
         shaft = cyl_z(0, 0, 0, shaft_len, CAP_D)
         flange = cyl_z(0, 0, -CAP_FLANGE_T, 0, CAP_FLANGE)
-    if stem_len > 0.3:     # flush actuator: a stem reaches down to it
-        return shaft + flange + cyl_z(0, 0, -CAP_FLANGE_T - stem_len, -CAP_FLANGE_T, 3.5)
+    if stem_len > 0.3:     # shorter switch: a stem reaches down to its button
+        return shaft + flange + cyl_z(0, 0, -CAP_FLANGE_T - stem_len, -CAP_FLANGE_T, CAP_STEM_D)
     return shaft + flange
 
 

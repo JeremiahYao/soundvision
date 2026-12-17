@@ -147,7 +147,7 @@ def main():
         ("chest_back", "1", "outside face down"),
         ("ultrasonic_cradle", "1", "standing on one end, brim"),
         ("gopro_adapter", "1", "base down"),
-        ("button caps (round, square)", "2", "flange down"),
+        ("button caps (round, square)", "2", "button face down" if B.cap_has_stem() else "flange down"),
         ("radar_pod", "1", "radome face down"),
         ("radar_lid", "1", "standing on its long edge, brim"),
     ]
