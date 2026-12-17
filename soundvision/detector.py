@@ -7,6 +7,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from .config import DetectorConfig
+from .timing import TIMER as T
 from .types import Detection
 
 log = logging.getLogger(__name__)
@@ -60,13 +61,20 @@ class HailoDetector(Detector):
 
     def detect(self, frame_bgr: np.ndarray) -> List[Detection]:
         import cv2
-        from .hailo_runtime import parse_nms_by_class
 
         H, W = frame_bgr.shape[:2]
         in_h, in_w, _ = self.model.input_shape
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        img, scale, (px, py) = letterbox(rgb, (in_h, in_w))
-        out = self.model.infer(img)[self.out_name]
+        with T.sub("prep"):                       # timing: Python (OpenCV)
+            rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+            img, scale, (px, py) = letterbox(rgb, (in_h, in_w))
+        with T.sub("chip"):                       # timing: the AI chip (and the PCIe copy)
+            out = self.model.infer(img)[self.out_name]
+        with T.sub("post"):                       # timing: Python
+            return self._boxes(out, H, W, in_h, in_w, scale, px, py)
+
+    def _boxes(self, out, H, W, in_h, in_w, scale, px, py) -> List[Detection]:
+        from .hailo_runtime import parse_nms_by_class
+
         dets = []
         for cls, score, (x1, y1, x2, y2) in parse_nms_by_class(out):
             if score < self.cfg.score_threshold:
@@ -97,7 +105,15 @@ class UltralyticsDetector(Detector):
         self.model = YOLO(cfg.ultralytics_model)
 
     def detect(self, frame_bgr: np.ndarray) -> List[Detection]:
-        res = self.model(frame_bgr, verbose=False, conf=self.cfg.score_threshold, imgsz=640)[0]
+        # timing: on a laptop the whole model call counts as "chip" (it runs on
+        # the laptop's CPU or GPU, with its own pre- and post-processing inside)
+        with T.sub("chip"):
+            res = self.model(frame_bgr, verbose=False, conf=self.cfg.score_threshold, imgsz=640)[0]
+        with T.sub("post"):
+            return self._boxes(res)
+
+    @staticmethod
+    def _boxes(res) -> List[Detection]:
         dets = []
         boxes = res.boxes
         if boxes is None:

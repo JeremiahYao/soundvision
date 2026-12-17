@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 from .config import Config, laptop_overrides, load_config
+from .timing import TIMER as T
 from .types import Alert, Priority
 
 log = logging.getLogger("soundvision")
@@ -101,8 +102,12 @@ def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
     end = None if max_seconds is None else live.start + max_seconds
     try:
         while not stop["flag"]:
+            if T.on:
+                t_wait = time.perf_counter()
             frame, stamp = camera.latest(timeout=1.0)
             now = time.monotonic()
+            if T.on:                              # tools/time_pipeline.py
+                T.camera(time.perf_counter() - t_wait, now - stamp if frame is not None else None)
             if frame is None and camera.finished:
                 break
             if end is not None and now >= end:

@@ -24,7 +24,7 @@ When everything is ticked, finish with a short plain-English message for a stude
 
 - [x] 1. Map the time. Read pipeline.py, detector.py, hailo_runtime.py, depth.py, capture.py, app.py, live.py, fakes.py. Write a short map in the progress file of every stage a frame goes through and which parts run on the AI chip vs in Python.
 - [x] 2. Stage timer. Add soundvision/timing.py: a small timer using time.perf_counter that records named stages per frame. OFF by default. When off it must cost nothing and change nothing. When on, overhead under 0.5 ms per frame.
-- [ ] 3. Wire it in. Time these stages separately for each frame:
+- [x] 3. Wire it in. Time these stages separately for each frame:
     - frame age: from when the camera captured the frame (capture.py timestamps) to when step() starts
     - detector, split into 3: prep (resize/convert, Python), AI chip (only the Hailo infer call), after-processing (decoding boxes and masks, NMS, Python)
     - traffic-light zoom (second detector call, if it runs), split the same way
@@ -80,3 +80,4 @@ Note for frame age: the camera stamp is taken after `capture_array` returns and 
 
 - Item 1: read the eight files and wrote the map above.
 - Item 2: added soundvision/timing.py (TIMER, off by default; stage/sub/group context managers, one row per frame). Measured here: off 0.002 ms per frame for 19 stages, on 0.012 ms.
+- Item 3: stage marks in Pipeline.step (pose, tracker, sensors, scene, lights, patterns, monitors, alerts, audio; groups detector/zoom/depth), prep/chip/post in HailoDetector.detect, the zoom crop, HailoDepthModel and DepthPipeline (post), Ultralytics as chip+post; run_live reports camera wait and frame age. Logic unchanged; existing suite passes (296 passed).

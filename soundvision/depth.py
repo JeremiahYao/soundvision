@@ -18,6 +18,7 @@ import numpy as np
 
 from .config import CorridorConfig, DepthConfig, MountConfig
 from .geometry import GroundModel
+from .timing import TIMER as T
 from .types import Detection, Obstacle
 
 log = logging.getLogger(__name__)
@@ -62,17 +63,20 @@ class HailoDepthModel:
         from .detector import letterbox
 
         in_h, in_w, _ = self.model.input_shape
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        # Keep the picture's shape: squeezing a portrait frame into the model's
-        # landscape input would bend every surface. Pad it instead, then cut the
-        # padding off the output so the map covers exactly the frame.
-        img, scale, (px, py) = letterbox(rgb, (in_h, in_w))
-        out = self.model.infer(img)[self.out_name]
-        out = np.asarray(out)
-        if out.ndim == 4:
-            out = out[0]
-        rel = postprocess(out, self.cfg.postprocess)
-        return crop_padding(rel, frame_bgr.shape[:2], (in_h, in_w), scale, (px, py))
+        with T.sub("prep"):                       # timing: Python (OpenCV)
+            rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+            # Keep the picture's shape: squeezing a portrait frame into the model's
+            # landscape input would bend every surface. Pad it instead, then cut the
+            # padding off the output so the map covers exactly the frame.
+            img, scale, (px, py) = letterbox(rgb, (in_h, in_w))
+        with T.sub("chip"):                       # timing: the AI chip (and the PCIe copy)
+            out = self.model.infer(img)[self.out_name]
+        with T.sub("post"):                       # timing: Python (numpy)
+            out = np.asarray(out)
+            if out.ndim == 4:
+                out = out[0]
+            rel = postprocess(out, self.cfg.postprocess)
+            return crop_padding(rel, frame_bgr.shape[:2], (in_h, in_w), scale, (px, py))
 
     def close(self) -> None:
         self.model.close()
@@ -265,6 +269,11 @@ class DepthPipeline:
                     self.last = DepthResult(valid=False)
                 return self.last
             rel = self.model.relative_depth(frame_bgr)
+        with T.sub("post"):                       # timing: Python (numpy)
+            return self._metric(frame_bgr, ground, detections, now, rel)
+
+    def _metric(self, frame_bgr: np.ndarray, ground: GroundModel,
+                detections: Sequence[Detection], now: float, rel: np.ndarray) -> DepthResult:
         H, W = frame_bgr.shape[:2]
         if not self.scaler.update(rel, ground, (H, W), detections, now):
             self.last = DepthResult(valid=False, r2=self.scaler.r2)
