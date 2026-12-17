@@ -432,9 +432,12 @@ def build_config(args):
         size = video_size(args.video)
         if size is None:
             raise SystemExit(f"cannot read video {args.video!r}")
-        # a video is read upright at its own size (as --record saves it)
-        cam = dict(overrides.get("camera", {}), source=args.video, rotate_deg=0, hflip=False,
-                   vflip=False, width=size[0], height=size[1])
+        # The video is upright already. On the Pi its frames are resized to the
+        # camera's picture size (360 x 640 upright), so the work per frame is
+        # the same as with the camera; on a laptop they keep their own size.
+        cam = dict(overrides.get("camera", {}), source=args.video, rotate_deg=0, hflip=False, vflip=False)
+        if args.laptop:
+            cam.update(width=size[0], height=size[1])
         overrides["camera"] = cam
     if args.depth:
         overrides.setdefault("depth", {})["mode"] = args.depth
