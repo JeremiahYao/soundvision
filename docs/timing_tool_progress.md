@@ -23,7 +23,7 @@ When everything is ticked, finish with a short plain-English message for a stude
 ## Checklist
 
 - [x] 1. Map the time. Read pipeline.py, detector.py, hailo_runtime.py, depth.py, capture.py, app.py, live.py, fakes.py. Write a short map in the progress file of every stage a frame goes through and which parts run on the AI chip vs in Python.
-- [ ] 2. Stage timer. Add soundvision/timing.py: a small timer using time.perf_counter that records named stages per frame. OFF by default. When off it must cost nothing and change nothing. When on, overhead under 0.5 ms per frame.
+- [x] 2. Stage timer. Add soundvision/timing.py: a small timer using time.perf_counter that records named stages per frame. OFF by default. When off it must cost nothing and change nothing. When on, overhead under 0.5 ms per frame.
 - [ ] 3. Wire it in. Time these stages separately for each frame:
     - frame age: from when the camera captured the frame (capture.py timestamps) to when step() starts
     - detector, split into 3: prep (resize/convert, Python), AI chip (only the Hailo infer call), after-processing (decoding boxes and masks, NMS, Python)
@@ -79,4 +79,4 @@ Note for frame age: the camera stamp is taken after `capture_array` returns and 
 ## Log
 
 - Item 1: read the eight files and wrote the map above.
-
+- Item 2: added soundvision/timing.py (TIMER, off by default; stage/sub/group context managers, one row per frame). Measured here: off 0.002 ms per frame for 19 stages, on 0.012 ms.
