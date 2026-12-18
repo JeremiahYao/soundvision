@@ -122,8 +122,10 @@ These sizes weren't on a drawing; measure them before printing everything
 * **MJTP1212A**: 7.5 mm overall, from the bottom of the body to the top of the
   round actuator (body 4.0 + actuator 3.5, `SW_BODY_H`, `ACTUATOR_H`). The shell
   has room for switches up to 7.5 mm (`BTN_GAP`). If the lab's switches are
-  shorter, set `ACTUATOR_H` and reprint only the caps (they get a stem). If
-  they're taller, the shell changes too.
+  shorter, set `ACTUATOR_H` to their overall height minus 4.0 and rebuild: only
+  the caps change. They get a stem (`CAP_STEM_D`, keep it narrower than the
+  switch's button) and print button face down. If the switches are taller than
+  7.5 mm, the shell changes too.
 * **GoPro fingers**: 2.9 mm thick with a 3.4 mm gap (`GP_T`, `GP_GAP`).
 * **Radar aim**: the pod tilts the radar 5° up from the strap (`RD_WEDGE`).
   Backs lean, so check with `tools/check_hardware.py radar` on the wearer.

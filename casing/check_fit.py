@@ -189,8 +189,9 @@ PRINT_ROT = {
     "chest_back": Rot(90, 0, 0),          # outside face on the bed
     "gopro_adapter": Rot(-90, 0, 0),      # base on the bed, fingers up
     "ultrasonic_cradle": Rot(0, -90, 0),  # standing on one end
-    "button_cap_round": Rot(0, 0, 0),     # flange on the bed
-    "button_cap_square": Rot(0, 0, 0),
+    # caps: flange on the bed; with a stem (shorter switches) the button face goes on the bed
+    "button_cap_round": Rot(180, 0, 0) if B.cap_has_stem() else Rot(0, 0, 0),
+    "button_cap_square": Rot(180, 0, 0) if B.cap_has_stem() else Rot(0, 0, 0),
     "radar_pod": Rot(-90 - B.RD_WEDGE, 0, 0),   # radome face flat on the bed
     "radar_lid": Rot(0, 0, 0),            # standing on its lower edge, tunnel vertical
 }
