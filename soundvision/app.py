@@ -4,6 +4,8 @@
   --laptop              webcam + Ultralytics YOLO, no Pi hardware, debug window
   --video FILE          like --laptop but from a video file
   --sim NAME|all|list   scripted scenarios with simulated sensors (no hardware)
+  --fps N               with --sim: process N frames a second (default 15), e.g. the
+                        speed tools/time_pipeline.py measured on the Pi
   --show                open the debug window
   --record              also record a small video + sensor readings (off by default;
                         recordings show people: delete them once checked)
@@ -23,6 +25,7 @@ from pathlib import Path
 from typing import Optional
 
 from .config import Config, laptop_overrides, load_config
+from .timing import TIMER as T
 from .types import Alert, Priority
 
 log = logging.getLogger("soundvision")
@@ -35,6 +38,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--video", help="run on a video file instead of the camera")
     p.add_argument("--sim", help="run a simulated scenario (name, 'all' or 'list')")
     p.add_argument("--show", action="store_true", help="show the debug window")
+    p.add_argument("--fps", type=float,
+                   help="simulator: frames processed per second (default 15); use the speed "
+                        "measured on the Pi (tools/time_pipeline.py)")
     p.add_argument("--depth", choices=["geometry", "hailo"], help="distance mode")
     p.add_argument("--no-radar", action="store_true")
     p.add_argument("--quiet-log", action="store_true", help="only log warnings")
@@ -62,13 +68,15 @@ def setup_logging(cfg: Config, quiet: bool) -> None:
 # Live run (Pi or laptop)
 
 def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
-             fake_sensors: bool = False, detector=None, audio=None) -> int:
+             fake_sensors: bool = False, detector=None, audio=None, camera=None) -> int:
     """The device's main loop (soundvision/live.py builds the parts).
 
     hooks: objects with on_start(live), on_step(live, frame, res, now) and
     on_stop(live), used by the soak test and the recorder. max_seconds stops
     the loop after that long (soak test). fake_sensors: stand-ins for sensors
-    that are switched off (laptop runs)."""
+    that are switched off (laptop runs). A hook whose `done` becomes true also
+    ends the loop (tools/time_pipeline.py). camera: a frame source to use
+    instead of the configured camera."""
     from .live import Live
     from .sensors.buttons import KEY_EVENTS
     from .watchdog import CrashMarker, Watchdog
@@ -77,7 +85,7 @@ def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
     marker = CrashMarker(cfg.system.log_dir)
     crashed_before = marker.previous_run_crashed()
     marker.set()
-    live = Live(cfg, fake_sensors=fake_sensors, detector=detector, audio=audio)
+    live = Live(cfg, fake_sensors=fake_sensors, detector=detector, audio=audio, camera=camera)
     pipe, audio, camera = live.pipe, live.audio, live.camera
 
     stop = {"flag": False}
@@ -101,8 +109,12 @@ def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
     end = None if max_seconds is None else live.start + max_seconds
     try:
         while not stop["flag"]:
+            if T.on:
+                t_wait = time.perf_counter()
             frame, stamp = camera.latest(timeout=1.0)
             now = time.monotonic()
+            if T.on:                              # tools/time_pipeline.py
+                T.camera(time.perf_counter() - t_wait, now - stamp if frame is not None else None)
             if frame is None and camera.finished:
                 break
             if end is not None and now >= end:
@@ -110,6 +122,8 @@ def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
             res = pipe.step(frame, now)
             for h in hooks:
                 h.on_step(live, frame, res, now)
+            if any(getattr(h, "done", False) for h in hooks):
+                break
             watchdog.ping()
             if first and frame is not None:
                 first = False
@@ -220,7 +234,7 @@ def run_scenario(name: str, cfg: Optional[Config] = None, fps: Optional[float] =
     return passed, session.audio
 
 
-def run_sim(arg: str, cfg: Config, show: bool) -> int:
+def run_sim(arg: str, cfg: Config, show: bool, fps: Optional[float] = None) -> int:
     from .sim import scenarios
 
     names = list(scenarios())
@@ -233,7 +247,9 @@ def run_sim(arg: str, cfg: Config, show: bool) -> int:
         if n not in names:
             print(f"unknown scenario {n!r}; use --sim list")
             return 2
-    results = [run_scenario(n, cfg, show=show)[0] for n in chosen]
+    if fps:
+        print(f"Simulating {fps:g} processed frames a second")
+    results = [run_scenario(n, cfg, fps=fps, show=show)[0] for n in chosen]
     print(f"\n{sum(results)}/{len(results)} scenarios passed")
     return 0 if all(results) else 1
 
@@ -256,7 +272,7 @@ def main(argv=None) -> int:
         cfg.system.show_hud = True
     setup_logging(cfg, args.quiet_log or bool(args.sim))
     if args.sim:
-        return run_sim(args.sim, cfg, args.show)
+        return run_sim(args.sim, cfg, args.show, args.fps)
     if args.replay:
         return run_replay(args.replay, cfg, args.detector)
     hooks = []

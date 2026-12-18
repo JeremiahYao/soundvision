@@ -249,19 +249,96 @@ nothing if the video was left out.)
 **Recordings show people in public.** Look at them, then delete them from the
 Pi and from your laptop. Don't share them or put them in the repository.
 
+### Measuring speed on the Pi
+
+`tools/time_pipeline.py` times every step of the pipeline for every frame on
+the Pi with the AI HAT+: how long the AI chip works, how long the Python code
+works, and how long it waits for the camera. Use it to decide whether
+rewriting parts in C++ is worth it, and to check a change didn't slow things
+down.
+
+Day one, on the Pi, from the `soundvision` folder (each run takes about 3
+minutes plus start-up):
+
+```bash
+sudo systemctl stop soundvision            # the tool needs the camera and AI chip to itself
+~/soundvision-venv/bin/python tools/time_pipeline.py                       # camera, geometry mode
+~/soundvision-venv/bin/python tools/time_pipeline.py --depth hailo         # camera, depth model on
+~/soundvision-venv/bin/python tools/time_pipeline.py --video walk.mp4      # a recorded walk, geometry
+~/soundvision-venv/bin/python tools/time_pipeline.py --video walk.mp4 --depth hailo
+sudo systemctl start soundvision
+```
+
+For the camera runs, wear the device or point it along a pavement with people
+and things in view: the detector's after-processing takes longer when it
+finds more. `walk.mp4` can be any upright video of a walk (a phone video, or
+`recordings/<date>/video.avi` from `--record`). Its frames are resized to the
+camera's picture size and processed one after another, as fast as the
+pipeline can, so every run sees exactly the same frames. Use the video runs
+to compare before and after a change:
+
+```bash
+python tools/time_pipeline.py --compare logs/timing/<run A>/frames.csv logs/timing/<run B>/frames.csv
+```
+
+Add `--light-zoom` to time the traffic-light zoom as well (off in the default
+settings). `--seconds 60` makes a shorter run. On a laptop, `--laptop` (and
+`--laptop --video FILE`) runs the tool without any Pi parts, which is only good
+for trying it out: the numbers mean nothing for the Pi.
+
+Each run makes a folder in `logs/timing/` with `frames.csv` (one row per
+frame, times in milliseconds; the first 30 frames are left out as warm-up),
+`summary.md` and `config_used.json`. **How to read `summary.md`:**
+
+* **The first line is the answer:** "Python code takes X% of each frame. Even
+  an infinitely fast C++ rewrite could save at most Y ms per frame (from A fps
+  to B fps)." If B is not much more than A, a rewrite isn't worth it: the AI
+  chip or the camera is the limit. Y is an upper bound: much of the "Python"
+  time is OpenCV and numpy, which are C code already.
+* **Warnings** appear when the frame rate is under 10 fps or the photo to
+  sound time is over 0.5 s in 1 frame in 20 (our design targets).
+* **"Where a frame's time goes"** splits each frame into AI chip, Python and
+  waiting for the camera. If waiting for the camera is large, the pipeline is
+  already faster than the camera.
+* **"Each stage"** has the mean, median, 95th percentile (1 frame in 20 is
+  slower than this) and worst time of each step, and its share of the frame.
+  Stages marked * run on the AI chip; "prep" and "after-processing" around
+  them are Python. The biggest Python lines are where a rewrite would help.
+* **Photo to sound** is the frame's age when processing starts plus the step
+  time, up to handing the sound to the sound card. The camera's exposure
+  before that and the sound card and headphone delay after it are **not**
+  included; in a video run the frame age is about zero.
+* **Run details** record the Pi model, CPU temperature at the start and end,
+  `vcgencmd get_throttled` (anything but `0x0` means the Pi slowed down for
+  heat or low voltage: fix that first and run again), the git commit, depth
+  mode and settings, so the run can be repeated.
+
+**The simulator at the measured speed.** The simulator assumes the Pi handles
+15 frames a second. `summary.md` ends with the command to run every scenario at
+the speed just measured, for example:
+
+```bash
+python -m soundvision --sim all --fps 12.3
+```
+
+Scenarios that fail at the real speed but pass at 15 fps show where the Pi is
+too slow to warn in time.
+
 ### Without the Pi
 
 ```bash
 pip install -r requirements.txt
 python -m soundvision --sim list           # simulated scenarios, no hardware at all
 python -m soundvision --sim all
+python -m soundvision --sim all --fps 12.3   # at the frame rate measured on the Pi
 python -m soundvision --sim bicycle_fast --show
 python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
 python -m soundvision --video walk.mp4     # a video file
 python -m soundvision --replay recordings/2026-12-16_101500   # a walk recorded with --record
 python tools/check_hardware.py soak 1 --video walk.mp4        # the Pi checks, with fake sensors
 python tools/check_hardware.py radar 30 --laptop --log radar.csv
-python -m pytest                           # 302 tests (the 4 simulator app tests need Tk and a screen)
+python tools/time_pipeline.py --laptop --video walk.mp4 --seconds 20   # try the timing tool
+python -m pytest                           # 315 tests (the 4 simulator app tests need Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
@@ -563,6 +640,7 @@ soundvision/
   perception.py     obstacles from camera + depth + ultrasonic + radar
   alerts.py         what to say and when
   monitors.py       view, heat, frame rate, battery, tilt
+  timing.py         per-frame stage timer (off unless tools/time_pipeline.py turns it on)
   audio/            tones, speech cache (Piper / espeak-ng), mixer
   sensors/          ultrasonic, radar, IMU, buttons
   modules/          traffic light, zebra crossing, steps
@@ -578,7 +656,8 @@ soundvision/
   hud.py            debug window
 simulator.py        starts the simulator app (run_simulator.bat / .sh)
 tools/              check_hardware.py, calibrate_camera.py, make_demo.py, bench_modules.py,
-                    exit_check_photo.py, sweep_mount.py, radar_report.py, replay_to_test.py
+                    exit_check_photo.py, sweep_mount.py, radar_report.py, replay_to_test.py,
+                    time_pipeline.py
 docs/               first-pi-test.md: the first day's checks on the Pi
 casing/             3D-printed casing: STL files to print, STEP, drawing, and the
                     build123d source with fit checks (see casing/README.md)

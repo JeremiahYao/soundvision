@@ -18,7 +18,8 @@ log = logging.getLogger(__name__)
 
 
 class Live:
-    def __init__(self, cfg: Config, fake_sensors: bool = False, detector=None, audio=None):
+    def __init__(self, cfg: Config, fake_sensors: bool = False, detector=None, audio=None,
+                 camera=None):
         from .audio import make_audio
         from .capture import NoCamera, make_camera
         from .depth import DepthPipeline, HailoDepthModel
@@ -70,7 +71,8 @@ class Live:
             if model is not None:
                 self.depth = DepthPipeline(cfg.depth, cfg.corridor, cfg.mount, model)
         try:
-            self.camera = make_camera(cfg.camera).start()
+            # camera: a ready-made frame source (tools/time_pipeline.py --video)
+            self.camera = (camera or make_camera(cfg.camera)).start()
         except Exception as exc:
             log.error("camera not available: %s", exc)
             self.camera = NoCamera()

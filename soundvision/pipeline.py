@@ -29,6 +29,7 @@ from .sensors.buttons import ButtonEvents
 from .sensors.imu import PoseSource
 from .sensors.radar import Radar
 from .sensors.ultrasonic import Ultrasonic
+from .timing import TIMER as T
 from .tracker import Track, Tracker
 from .types import TRAFFIC_LIGHT_ID, Alert, Detection, Scene, SystemStatus
 
@@ -85,10 +86,13 @@ def zoom_lights(detector: Detector, frame: np.ndarray, ground: GroundModel) -> L
     if region is None:
         return []
     x0, y0, x1, y1 = region
-    found = detector.detect(np.ascontiguousarray(frame[y0:y1, x0:x1]))
-    return [Detection(box=(d.box[0] + x0, d.box[1] + y0, d.box[2] + x0, d.box[3] + y0),
-                      score=d.score, class_id=d.class_id)
-            for d in found if d.class_id == TRAFFIC_LIGHT_ID]
+    with T.sub("prep"):
+        crop = np.ascontiguousarray(frame[y0:y1, x0:x1])
+    found = detector.detect(crop)
+    with T.sub("post"):
+        return [Detection(box=(d.box[0] + x0, d.box[1] + y0, d.box[2] + x0, d.box[3] + y0),
+                          score=d.score, class_id=d.class_id)
+                for d in found if d.class_id == TRAFFIC_LIGHT_ID]
 
 
 class Pipeline:
@@ -133,42 +137,54 @@ class Pipeline:
              detections: Optional[Sequence[Detection]] = None,
              depth_rel: Optional[np.ndarray] = None) -> StepResult:
         """Process one frame. The simulator can pass `detections` and a relative
-        depth map `depth_rel` instead of running the AI models."""
+        depth map `depth_rel` instead of running the AI models.
+
+        The `with T.stage(...)` marks time each stage for tools/time_pipeline.py;
+        with the timer off (the default) they do nothing (soundvision/timing.py)."""
+        T.begin_step()
         self.frame_no += 1
-        pose = self.pose_source.get(now)
-        self.ground.set_pose(pose)
+        with T.stage("pose"):
+            pose = self.pose_source.get(now)
+            self.ground.set_pose(pose)
 
         if frame is not None:
-            self.monitors.frame(now)
+            with T.stage("monitors"):
+                self.monitors.frame(now)
             if detections is not None:
                 self._dets = list(detections)
             elif self.detector is not None and (self.frame_no - 1) % max(1, self.cfg.detector.every_n_frames) == 0:
-                self._dets = self.detector.detect(frame)
+                with T.group("detector"):
+                    self._dets = self.detector.detect(frame)
             if (detections is None and self.detector is not None and self.cfg.modules.light_zoom
                     and (self.frame_no - 1) % max(1, self.cfg.modules.light_zoom_every) == 0):
-                self._zoom_dets = self._zoom_for_lights(frame)
-        dets = (merge_light_detections(self._dets, self._zoom_dets)
-                if frame is not None else [])
-        tracks = self.tracker.update(dets, now, math.hypot(self.camera.width, self.camera.height))
+                with T.group("zoom"):
+                    self._zoom_dets = self._zoom_for_lights(frame)
+        with T.stage("tracker"):
+            dets = (merge_light_detections(self._dets, self._zoom_dets)
+                    if frame is not None else [])
+            tracks = self.tracker.update(dets, now, math.hypot(self.camera.width, self.camera.height))
 
         depth_res = None
         if self.depth is not None and frame is not None:
             try:
-                depth_res = self.depth.process(frame, self.ground, dets, now, rel=depth_rel)
+                with T.group("depth"):
+                    depth_res = self.depth.process(frame, self.ground, dets, now, rel=depth_rel)
             except Exception as exc:
                 log.warning("depth failed: %s", exc)
 
-        us_m, us_ok, us_t = None, False, None
-        if self.ultrasonic is not None:
-            us_t = self.ultrasonic.reading_time()
-            us_ok = self.ultrasonic.is_working(now)
-            us_angle = pose.pitch_rad
-            us_m = self.ultrasonic.obstacle_distance(now, us_angle, self.cfg.mount.camera_height_m)
-        radar_obs = self.radar.obstacles(now) if self.radar is not None else []
+        with T.stage("sensors"):
+            us_m, us_ok, us_t = None, False, None
+            if self.ultrasonic is not None:
+                us_t = self.ultrasonic.reading_time()
+                us_ok = self.ultrasonic.is_working(now)
+                us_angle = pose.pitch_rad
+                us_m = self.ultrasonic.obstacle_distance(now, us_angle, self.cfg.mount.camera_height_m)
+            radar_obs = self.radar.obstacles(now) if self.radar is not None else []
 
-        self.builder.frame = frame
-        scene = self.builder.build(now, pose, tracks, depth_res, self.depth, us_m, us_ok, radar_obs,
-                                   ultrasonic_t=us_t)
+        with T.stage("scene"):
+            self.builder.frame = frame
+            scene = self.builder.build(now, pose, tracks, depth_res, self.depth, us_m, us_ok, radar_obs,
+                                       ultrasonic_t=us_t)
 
         events = []
         if frame is not None:
@@ -176,36 +192,42 @@ class Pipeline:
             # carry on with the obstacle warnings.
             if self.lights is not None:
                 try:
-                    ev = self.lights.update(tracks, frame, now)
+                    with T.stage("lights"):
+                        ev = self.lights.update(tracks, frame, now)
                     if ev:
                         events.append(ev)
                 except Exception as exc:
                     self._drop("traffic lights", exc)
             if self.patterns is not None:
                 try:
-                    mask = [t.det.box for t in tracks]
-                    events.extend(self.patterns.update(frame, self.ground, mask, now))
+                    with T.stage("patterns"):
+                        mask = [t.det.box for t in tracks]
+                        events.extend(self.patterns.update(frame, self.ground, mask, now))
                 except Exception as exc:
                     self._drop("steps and zebra crossings", exc)
 
-        status = self.monitors.update(now, frame, pose)
+        with T.stage("monitors"):
+            status = self.monitors.update(now, frame, pose)
         if status.memory_level > self.memory_level:
             self.save_memory(status.memory_level)
-        alerts, beep = self.engine.update(scene, status, events, now)
+        with T.stage("alerts"):
+            alerts, beep = self.engine.update(scene, status, events, now)
 
-        for ev in self.buttons.drain():
-            alerts.extend(self.engine.on_button(ev, scene, status, status.battery_pct, now))
+            for ev in self.buttons.drain():
+                alerts.extend(self.engine.on_button(ev, scene, status, status.battery_pct, now))
 
-        for a in alerts:
-            self.audio.play(a)
-            self._log(a, now)
-        if beep is None:
-            self.audio.set_beep(None)
-        else:
-            self.audio.set_beep(beep.interval_s, beep.pan)
+        with T.stage("audio"):
+            for a in alerts:
+                self.audio.play(a)
+                self._log(a, now)
+            if beep is None:
+                self.audio.set_beep(None)
+            else:
+                self.audio.set_beep(beep.interval_s, beep.pan)
 
         self.recent = (self.recent + alerts)[-10:]
         self.last = StepResult(scene, status, alerts, beep, tracks, depth_res, list(dets))
+        T.end_step(now, frame is not None, len(dets))
         return self.last
 
     def save_memory(self, level: int) -> None:
