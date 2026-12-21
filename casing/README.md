@@ -34,12 +34,16 @@ python casing/drawing.py
 | `chest_back` | 1 | outside face down | Pi stack screws to it |
 | `ultrasonic_cradle` | 1 | standing on one end | use a brim, it's 90 mm tall |
 | `gopro_adapter` | 1 | base down | print this first and test it on the harness buckle |
-| `button_cap_round`, `button_cap_square` | 1 each | flange down | |
+| `button_cap_round`, `button_cap_square` | 1 each | button face down | 100% infill; the small stem points up |
 | `radar_pod` | 1 | radome face down | |
 | `radar_lid` | 1 | standing on its long edge | use a brim; the arrow on it points up when worn |
 
-All parts print without supports. Settings: PLA, 0.2 mm layers, 4 walls, 25%
-infill. About 120 g of filament in total.
+Settings: PLA, 0.2 mm layers, 4 walls, 25% infill. About 120 g of filament in
+total. The parts print without supports, except that the shell's wall openings
+(USB ports, power plug, buttons, radar cable, vents) may get supports if the
+printer's software asks for them. The longest is the 36 mm USB-A opening. Nothing
+inside the case needs support. Clean out the openings afterwards, especially the
+button holes so the caps slide freely.
 
 **Colour:** a light colour (white or light grey). PLA starts to soften at
 about 55-60 °C, and a dark case in the Singapore sun gets much hotter than a

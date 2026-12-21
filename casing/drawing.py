@@ -155,7 +155,8 @@ def main():
     ax.text(0, y, "SoundVision v1: chest unit casing", fontsize=16, weight="bold", va="top")
     y -= 0.045
     ax.text(0, y, "All sizes in mm. Material: PLA, light colour. 0.2 mm layers, 4 walls, 25% infill,\n"
-                  "no supports. Every part checked against models of the real components.",
+                  "supports only in the shell's wall openings. Every part checked against\n"
+                  "models of the real components.",
             fontsize=10, va="top", color="#333")
     y -= 0.08
     for i, (a_, b_, c_) in enumerate(rows):
@@ -196,9 +197,9 @@ def main():
     y -= 0.02
     ax.text(0, y, "Check before printing everything", fontsize=12, weight="bold", va="top")
     y -= 0.035
-    for line in ["Measure the lab buttons: 12 x 12 mm body, up to 7.5 mm overall height",
-                 "(shorter is fine: reprint only the caps). Measure the A02YYUW (body",
-                 "63.3 x 29.5 x 12.6 assumed) and the LD2450 (44 x 15 assumed).",
+    for line in ["Lab buttons: 12 x 12 mm, about 5.7 mm tall; caps set for up to 6.0 mm.",
+                 "Measure the A02YYUW (body 63.3 x 29.5 x 12.6 assumed)",
+                 "and the LD2450 (44 x 15 assumed).",
                  "Print the GoPro adapter first to test the fit on the harness buckle.",
                  "Source: casing/build_casing.py (build123d); change a number, rebuild."]:
         ax.text(0.0, y, line, fontsize=9.5, va="top", color="#333")
