@@ -114,8 +114,9 @@ CAP_FLANGE = 13.0
 CAP_FLANGE_T = 1.2
 CAP_PROUD = 2.5          # how far the caps stand above the top wall
 CAP_STEM_D = 3.0         # stem for shorter switches; keep it narrower than the switch's button
-ACTUATOR_H = 3.5         # round actuator above the switch body: MJTP1212A is 7.5 mm overall
-                         # (DigiKey, Master Electronics). Measure the lab's switches (CHECK).
+ACTUATOR_H = 2.0         # button above a 4.0 mm body. The lab's 12 x 12 mm buttons measure about
+                         # 5.7 mm overall from a ruler photo; set to 6.0 so the cap's stem can never
+                         # hold the button pressed (it travels only about 0.3 mm). The MJTP1212A is 7.5.
 BTN_GAP = 3.6            # switch body top to cap flange underside: room for switches up to
                          # 7.5 mm overall. Shorter ones: set ACTUATOR_H and reprint only the caps
                          # (they get a stem). Taller ones: the shell changes too.
