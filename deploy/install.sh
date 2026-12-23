@@ -10,6 +10,10 @@ CONFIG=/boot/firmware/config.txt
 
 echo "== System packages"
 sudo apt update
+sudo apt full-upgrade -y
+# On Raspberry Pi OS Trixie the Hailo driver is built with DKMS, so dkms must be
+# installed before hailo-all or the AI HAT+ driver doesn't get built.
+sudo apt install -y dkms
 sudo apt install -y hailo-all python3-picamera2 python3-opencv python3-numpy \
   python3-gpiozero python3-venv libportaudio2 espeak-ng i2c-tools
 
