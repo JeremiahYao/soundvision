@@ -169,3 +169,114 @@ def test_the_live_loop_says_nothing_about_the_camera_on_a_slow_start():
         pipe.step(frame, t)
         t += 0.07
     assert not any("camera" in text for text in audio.texts())
+
+
+# ---------------------------------------------------------------------------
+# c) "restarted" only after a crash or a watchdog restart
+
+
+def test_restart_words():
+    from soundvision.watchdog import restart_words
+    service = {"NOTIFY_SOCKET": "/run/systemd/notify"}
+    assert restart_words(True, service) == ["soundvision restarted"]       # crash / watchdog
+    assert restart_words(False, service) == ["soundvision ready"]          # after a clean stop
+    assert restart_words(True, {}) == ["soundvision ready"]                # started by hand
+    assert restart_words(False, {}) == ["soundvision ready"]
+
+
+def _live_cfg(tmp_path, video):
+    from soundvision.config import laptop_overrides
+    cfg = load_config(None, laptop_overrides(video))
+    cfg.system.systemd_watchdog = False
+    cfg.system.show_hud = False
+    cfg.system.log_dir = str(tmp_path / "logs")
+    return cfg
+
+
+class _StopWithSignal:
+    """Sends the process SIGTERM (systemctl stop) or SIGINT (Ctrl+C) after a few frames."""
+    done = False
+
+    def __init__(self, sig):
+        self.sig, self.n = sig, 0
+
+    def on_start(self, live):
+        pass
+
+    def on_step(self, live, frame, res, now):
+        import os
+        self.n += 1
+        if self.n == 5:
+            os.kill(os.getpid(), self.sig)
+
+    def on_stop(self, live):
+        pass
+
+
+@pytest.fixture
+def keep_signal_handlers():
+    import signal
+    saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+    yield
+    for s, h in saved.items():
+        signal.signal(s, h)
+
+
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGINT"])
+def test_a_clean_stop_is_not_a_restart(tmp_path, monkeypatch, keep_signal_handlers, signame):
+    import signal
+    from soundvision.app import run_live
+    from soundvision.audio import RecordingAudio
+    from soundvision.detector import NullDetector
+    from soundvision.fakes import write_sim_video
+    from soundvision.watchdog import CrashMarker
+    monkeypatch.setenv("NOTIFY_SOCKET", str(tmp_path / "no-such-socket"))  # as under systemd
+    video = write_sim_video(tmp_path / "v.avi", "approach_person", seconds=3.0)
+    cfg = _live_cfg(tmp_path, video)
+    code = run_live(cfg, hooks=[_StopWithSignal(getattr(signal, signame))], max_seconds=20,
+                    fake_sensors=True, detector=NullDetector(), audio=RecordingAudio())
+    assert code == 0
+    assert not CrashMarker(cfg.system.log_dir).previous_run_crashed()
+    audio = RecordingAudio()
+    run_live(cfg, max_seconds=0.5, fake_sensors=True, detector=NullDetector(), audio=audio)
+    assert any("soundvision ready" in t for t in audio.texts())
+    assert not any("restarted" in t for t in audio.texts())
+
+
+def test_a_stop_while_starting_is_not_a_restart(tmp_path, monkeypatch, keep_signal_handlers):
+    """systemctl stop or Ctrl+C while the models load (several seconds on the Pi)."""
+    import soundvision.live as live_mod
+    from soundvision.app import run_live
+    from soundvision.audio import RecordingAudio
+    from soundvision.detector import NullDetector
+    from soundvision.fakes import write_sim_video
+    from soundvision.watchdog import CrashMarker
+    video = write_sim_video(tmp_path / "v.avi", "approach_person", seconds=1.0)
+    cfg = _live_cfg(tmp_path, video)
+
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(live_mod, "Live", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run_live(cfg, fake_sensors=True, detector=NullDetector(), audio=RecordingAudio())
+    assert not CrashMarker(cfg.system.log_dir).previous_run_crashed()
+
+
+def test_a_crash_is_a_restart_under_systemd_but_not_by_hand(tmp_path, monkeypatch):
+    from soundvision.app import run_live
+    from soundvision.audio import RecordingAudio
+    from soundvision.detector import NullDetector
+    from soundvision.fakes import write_sim_video
+    from soundvision.watchdog import CrashMarker
+    video = write_sim_video(tmp_path / "v.avi", "approach_person", seconds=1.0)
+    cfg = _live_cfg(tmp_path, video)
+    CrashMarker(cfg.system.log_dir).set()            # the last run died (crash, OOM, watchdog)
+    monkeypatch.setenv("NOTIFY_SOCKET", str(tmp_path / "no-such-socket"))
+    audio = RecordingAudio()
+    run_live(cfg, max_seconds=0.5, fake_sensors=True, detector=NullDetector(), audio=audio)
+    assert any("soundvision restarted" in t for t in audio.texts())
+    CrashMarker(cfg.system.log_dir).set()
+    monkeypatch.delenv("NOTIFY_SOCKET")
+    audio = RecordingAudio()
+    run_live(cfg, max_seconds=0.5, fake_sensors=True, detector=NullDetector(), audio=audio)
+    assert any("soundvision ready" in t for t in audio.texts())

@@ -79,25 +79,31 @@ def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
     instead of the configured camera."""
     from .live import Live
     from .sensors.buttons import KEY_EVENTS
-    from .watchdog import CrashMarker, Watchdog
+    from .watchdog import CrashMarker, Watchdog, restart_words
 
     watchdog = Watchdog(cfg.system.systemd_watchdog)
     marker = CrashMarker(cfg.system.log_dir)
-    crashed_before = marker.previous_run_crashed()
-    marker.set()
-    live = Live(cfg, fake_sensors=fake_sensors, detector=detector, audio=audio, camera=camera)
-    pipe, audio, camera = live.pipe, live.audio, live.camera
+    start_words = restart_words(marker.previous_run_crashed())
 
     stop = {"flag": False}
 
     def handle_signal(signum, frame):
         stop["flag"] = True
 
+    # Before anything slow: a stop (SIGTERM) or Ctrl+C while the models load
+    # must end the run cleanly, not kill it with the crash marker left behind.
     try:
         signal.signal(signal.SIGTERM, handle_signal)
         signal.signal(signal.SIGINT, handle_signal)
     except ValueError:
         pass                                    # not the main thread (tests)
+    marker.set()
+    try:
+        live = Live(cfg, fake_sensors=fake_sensors, detector=detector, audio=audio, camera=camera)
+    except (KeyboardInterrupt, SystemExit):
+        marker.clear()                          # stopped while starting: not a crash
+        raise
+    pipe, audio, camera = live.pipe, live.audio, live.camera
 
     for words in live.problems:
         pipe.say(Alert(Priority.SYSTEM, "startup", [words], tone="system",
@@ -128,7 +134,7 @@ def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
             if first and frame is not None:
                 first = False
                 audio.tone("ready", priority=Priority.SYSTEM)
-                words = ["soundvision restarted"] if crashed_before else ["soundvision ready"]
+                words = start_words
                 pipe.say(Alert(Priority.SYSTEM, "ready", words, created=now), now)
                 watchdog.ready()
                 log.info("ready (detector=%s, depth=%s, imu=%s, ultrasonic=%s, radar=%s)",
@@ -156,20 +162,22 @@ def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
             pass
         exit_code = 1
     finally:
-        watchdog.stopping()
-        for h in hooks:
-            try:
-                h.on_stop(live)
-            except Exception:
-                log.exception("hook failed while stopping")
-        live.stop()
-        if exit_code == 0:
-            marker.clear()
         try:
-            import cv2
-            cv2.destroyAllWindows()
-        except Exception:
-            pass
+            watchdog.stopping()
+            for h in hooks:
+                try:
+                    h.on_stop(live)
+                except Exception:
+                    log.exception("hook failed while stopping")
+            live.stop()
+        finally:
+            if exit_code == 0:
+                marker.clear()                  # even if stopping the parts failed
+            try:
+                import cv2
+                cv2.destroyAllWindows()
+            except Exception:
+                pass
     return exit_code
 
 
