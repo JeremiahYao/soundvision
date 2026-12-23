@@ -26,7 +26,7 @@ DO:
 - [x] 2c. Radar: same problem? Fix the same way if so.
 - [x] 3. After: everything in 2a again, compared; full test suite.
 - [x] 4. Tests (several readings in one frame, duplicate/out-of-order timestamps, closing speed with readings between frames).
-- [ ] 5. README/docs, PR "Use every ultrasonic reading" (not merged).
+- [x] 5. README/docs, PR "Use every ultrasonic reading" (not merged).
 
 ## Log
 
@@ -142,3 +142,4 @@ All: 304 runs; passed before 304, after 304. 19 scenarios with no stop and every
 All: 304 runs; passed before 292, after 304. 18 scenarios with no stop and every run passing, before and after, not listed.
 
     rear_bicycle_fast failed 4 of 8 seeds at 6.9 fps before: the simulator made one radar report per frame (one per 0.145 s instead of 0.1 s), so a fast rider moved too far between reports to stay one track. Now 8/8.
+- Item 5: README: "How it works" step 6, the simulator's sensor timing, the hold section (readings between frames, duplicates, the exit check's walk allowance), the test count (366) and the Known limits entry for slow frames (the awning_high 6.9 fps limit is gone). The 4 Tk simulator-app tests pass (Python 3.12 + Tk under xvfb). No change to config defaults, thresholds or casing/. PR "Use every ultrasonic reading" opened, not merged.
