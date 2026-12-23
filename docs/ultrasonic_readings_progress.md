@@ -21,7 +21,7 @@ DO:
 ## Checklist
 
 - [x] 1. Branch and this file.
-- [ ] 2a. Baseline (before): --sim all at 19.4/14.9/9.0/6.9 fps, both configs; "stop" distances for awning_high, doorway, covered_walkway; URGENT lines at the default speed.
+- [x] 2a. Baseline (before): --sim all at 19.4/14.9/9.0/6.9 fps, both configs; "stop" distances for awning_high, doorway, covered_walkway; URGENT lines at the default speed.
 - [ ] 2b. Pipeline uses every ultrasonic reading since the previous frame (device and simulator).
 - [ ] 2c. Radar: same problem? Fix the same way if so.
 - [ ] 3. After: everything in 2a again, compared; full test suite.
@@ -31,3 +31,15 @@ DO:
 ## Log
 
 - Item 1: branch ultrasonic-all-readings from main at dfe1dbc (PR #13 merged).
+- Item 2a (before = main at dfe1dbc): --sim all passes 38/38 at 19.4, 14.9 and 9.0 fps with both configs. At 6.9 fps 37/38: awning_high fails (no "stop") with both configs. At the default speed 38/38 with both. "Stop" distances (true distance when "stop" was said, from the simulator's report; doorway and covered_walkway must get none):
+
+| Scenario | config | 19.4 fps | 14.9 fps | 9.0 fps | 6.9 fps |
+|---|---|---:|---:|---:|---:|
+| awning_high | none | 0.8 m (4.6 s) | 0.8 m (4.6 s) | 0.8 m (4.7 s) | no stop FAIL |
+| awning_high | config.yaml | 0.8 m (4.6 s) | 0.8 m (4.6 s) | 0.8 m (4.7 s) | no stop FAIL |
+| doorway | none | no stop | no stop | no stop | no stop |
+| doorway | config.yaml | no stop | no stop | no stop | no stop |
+| covered_walkway | none | no stop | no stop | no stop | no stop |
+| covered_walkway | config.yaml | no stop | no stop | no stop | no stop |
+
+  URGENT lines at the default speed (scenario: time), identical for both configs, 19 in all: approach_person: 6.60s; bicycle_fast: 1.80s; glass_door: 3.07s; awning: 4.60s; glass_door_framed: 3.07s; awning_with_pillars: 4.60s; sign_by_lamppost: 4.60s; awning_over_tactile_strip: 4.60s; awning_low: 4.67s; awning_high: 4.67s; sign_narrow: 4.60s; pole_in_path: 5.27s; person_walking_toward: 3.60s; branch_over_path: 4.60s; sign_020: 4.60s; sign_030: 4.60s; sign_020_by_lamppost: 4.60s; awning_like_sky: 4.60s; awning_in_shadow: 4.60s
