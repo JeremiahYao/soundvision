@@ -291,7 +291,55 @@ def check_system() -> bool:
     (ok if gb >= 4 else bad)(f"SD card: {gb:.1f} GB free of {disk.total / 1e9:.0f} GB")
     for line in power_supply_lines():
         print(line)
-    return good and gb >= 4
+    dev_lines, dev_ok = device_lines(cfg)
+    for line in dev_lines:
+        print(line)
+    return good and gb >= 4 and dev_ok
+
+
+def device_lines(c, exists=None, cmdline_path: str = "/proc/cmdline",
+                 model_path: str = "/proc/device-tree/model", realpath=None):
+    """The device files the sensors need, and no serial console on their
+    pins. Returns (lines, all fine). Skipped when not on a Raspberry Pi."""
+    import os
+    exists = exists or os.path.exists
+    realpath = realpath or os.path.realpath
+    try:
+        model = Path(model_path).read_text(errors="ignore")
+    except OSError:
+        model = ""
+    if "Raspberry Pi" not in model:
+        return ["  n/a   I2C and UART device files (not a Raspberry Pi)"], True
+    install = "bash deploy/install.sh, then sudo reboot"
+    parts = [
+        ("/dev/i2c-1", "I2C bus for the tilt sensor (GPIO 2/3)",
+         f"sudo modprobe i2c-dev now; for every boot: {install}"),
+        (c.ultrasonic.port, "UART for the ultrasonic sensor (GPIO 14/15)",
+         f"needs dtparam=uart0=on in /boot/firmware/config.txt: {install}"),
+        (c.radar.port, "UART for the radar (GPIO 4/5)",
+         f"needs dtoverlay=uart2-pi5 in /boot/firmware/config.txt: {install}"),
+    ]
+    lines, good = [], True
+    for path, what, fix in parts:
+        if exists(path):
+            lines.append(f"  OK    {path}: {what}")
+        else:
+            lines.append(f"  FAIL  {path} missing: {what}. Fix: {fix}")
+            good = False
+    try:
+        cmdline = Path(cmdline_path).read_text()
+    except OSError:
+        cmdline = ""
+    consoles = [w.split("=", 1)[1].split(",")[0] for w in cmdline.split() if w.startswith("console=")]
+    on_pins = {realpath(f"/dev/{name}") for name in consoles}
+    used = [p for p in (c.ultrasonic.port, c.radar.port) if realpath(p) in on_pins]
+    if used:
+        lines.append(f"  FAIL  a serial console uses {', '.join(used)}, the sensors' pins. Fix: {install} "
+                     "(it removes console=ttyAMA0/ttyAMA2 from /boot/firmware/cmdline.txt)")
+        good = False
+    else:
+        lines.append("  OK    no serial console on the sensors' UARTs")
+    return lines, good
 
 
 def power_supply_lines(root: str = "/proc/device-tree/chosen/power") -> list:
