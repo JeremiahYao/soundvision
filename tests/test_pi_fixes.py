@@ -591,3 +591,203 @@ def test_time_pipeline_can_play_a_video_at_the_camera_pace(tmp_path):
     assert "3 checks" in line and "30.0 ms on average" in line and "40.0 ms at worst" in line
     assert tp.background_line([]) is None
     assert tp.parse_args(["--video", "x.avi", "--video-fps", "19.4"]).video_fps == 19.4
+
+
+# ---------------------------------------------------------------------------
+# e) fewer repeated alerts, never fewer "stop"s for a new or closer danger
+
+
+def _scene(*obstacles):
+    from soundvision.types import Scene
+    return Scene(timestamp=0.0, obstacles=list(obstacles), free_sides=[], clear_confident=False)
+
+
+def _person(forward, lateral, tid=1, closing=0.0, ttc=float("inf"), label="person"):
+    from soundvision.types import Obstacle
+    return Obstacle("camera", label, forward, lateral, True, closing_mps=closing, ttc_s=ttc, track_id=tid)
+
+
+def _said(eng, obstacles, t, kind="WARNING"):
+    from soundvision.types import SystemStatus
+    alerts, _ = eng.update(_scene(*obstacles), SystemStatus(), [], t)
+    return [a.text for a in alerts if a.priority.name == kind]
+
+
+def test_side_word_has_hysteresis():
+    from soundvision.alerts import side_with_hysteresis as side
+    m = 0.10
+    assert side(-0.30, None, m) == "ahead" and side(-0.40, None, m) == "left"
+    assert side(-0.40, "ahead", m) == "ahead"          # just past the border: no flip
+    assert side(-0.46, "ahead", m) == "left"           # clearly past it
+    assert side(-0.30, "left", m) == "left"            # back over the border: still left
+    assert side(-0.24, "left", m) == "ahead"
+    assert side(0.40, "ahead", m) == "ahead" and side(0.46, "ahead", m) == "right"
+    assert side(0.30, "right", m) == "right" and side(0.24, "right", m) == "ahead"
+    assert side(0.50, "left", m) == "right" and side(-0.50, "right", m) == "left"
+
+
+def test_a_person_wobbling_on_the_left_ahead_border_is_announced_once():
+    from soundvision.alerts import AlertEngine
+    from soundvision.config import Config
+    eng = AlertEngine(Config())
+    said = []
+    t = 0.0
+    for lat in [-0.30, -0.40, -0.31, -0.42, -0.30, -0.44, -0.33] * 3:   # 2 s of jitter
+        said += _said(eng, [_person(1.5, lat)], t)
+        t += 0.1
+    assert said == ["person ahead near"]
+
+
+def test_a_tracked_person_is_not_announced_again_just_for_a_new_side_word():
+    from soundvision.alerts import AlertEngine
+    from soundvision.config import Config
+    eng = AlertEngine(Config())
+    assert _said(eng, [_person(1.5, -0.2)], 0.0) == ["person ahead near"]
+    assert _said(eng, [_person(1.5, -0.6)], 0.5) == []          # clearly left now, same distance band
+    assert _said(eng, [_person(1.5, 0.6)], 1.0) == []           # clearly right
+    # after the cool-down it is said again, with its new side
+    assert _said(eng, [_person(1.5, 0.6)], 6.5) == ["person ahead right near"]
+
+
+def test_a_tracked_person_coming_into_a_closer_band_is_announced_at_once():
+    from soundvision.alerts import AlertEngine
+    from soundvision.config import Config
+    eng = AlertEngine(Config())
+    assert _said(eng, [_person(2.5, -0.6)], 0.0) == ["person ahead left far"]
+    assert _said(eng, [_person(1.8, -0.2)], 0.3) == ["person ahead near"]   # closer band (and new side)
+    assert _said(eng, [_person(0.8, -0.2)], 0.6) == ["person ahead very close"]
+    assert _said(eng, [_person(1.2, -0.2)], 0.9) == []          # farther again: quiet
+    assert _said(eng, [_person(0.9, -0.2)], 1.2) == []          # back to very close: said already
+
+
+def test_a_different_object_is_announced_at_once_but_a_redetection_is_not():
+    from soundvision.alerts import AlertEngine
+    from soundvision.config import Config
+    eng = AlertEngine(Config())
+    assert _said(eng, [_person(1.5, 0.0, tid=1)], 0.0) == ["person ahead near"]
+    # the same person, lost and found again with a new track id: same words, not repeated
+    assert _said(eng, [_person(1.5, 0.0, tid=2)], 0.5) == []
+    # a different object nearer in the path
+    assert _said(eng, [_person(1.2, 0.0, tid=3, label="chair"), _person(1.5, 0.0, tid=2)], 1.0) == \
+        ["chair ahead near"]
+
+
+def test_stop_is_not_repeated_for_the_same_object_at_the_same_distance():
+    from soundvision.alerts import AlertEngine
+    from soundvision.config import Config
+    cfg = Config()
+    eng = AlertEngine(cfg)
+    stops = []
+    t = 0.0
+    while t < 5.9:                     # a wobbling distance estimate at 0.7-0.75 m, "closing"
+        d = 0.70 + 0.05 * ((int(t * 10) % 2))
+        stops += [t for _ in _said(eng, [_person(d, 0.0, closing=0.6, ttc=1.2)], t, "URGENT")]
+        t = round(t + 0.1, 1)
+    assert stops == [0.0]             # before: one every 2.5 s (0, 2.5, 5.0)
+    stops = _said(eng, [_person(0.72, 0.0, closing=0.6, ttc=1.2)], 6.1, "URGENT")
+    assert stops == ["stop"]          # after urgent_repeat_s it is said again
+
+
+def test_stop_is_said_at_once_for_a_closer_or_a_new_danger():
+    from soundvision.alerts import AlertEngine
+    from soundvision.config import Config
+    cfg = Config()
+    eng = AlertEngine(cfg)
+    assert _said(eng, [_person(0.75, 0.0, closing=0.6, ttc=1.2)], 0.0, "URGENT") == ["stop"]
+    # the same object 0.15 m closer, once the existing 2.5 s gap between any two stops has passed
+    assert _said(eng, [_person(0.60, 0.0, closing=0.6, ttc=1.0)], cfg.alerts.urgent_cooldown_s,
+                 "URGENT") == ["stop"]
+    # a new object: "stop" as soon as the 2.5 s gap allows, at the same distance
+    t = 2 * cfg.alerts.urgent_cooldown_s
+    assert _said(eng, [_person(0.60, 0.0, tid=7, closing=0.6, ttc=1.0)], t, "URGENT") == ["stop"]
+    # a fast bicycle (a new track) right after the gap
+    t += cfg.alerts.urgent_cooldown_s
+    assert _said(eng, [_person(6.0, 0.0, tid=9, closing=5.0, ttc=1.2, label="bicycle")], t,
+                 "URGENT") == ["stop"]
+
+
+def test_missing_tilt_sensor_is_said_once_at_start(tmp_path, monkeypatch):
+    import soundvision.sensors.imu as imu_mod
+    from soundvision.app import run_live
+    from soundvision.audio import RecordingAudio
+    from soundvision.detector import NullDetector
+    from soundvision.fakes import write_sim_video
+
+    class NoBus:
+        def __init__(self, *a, **k):
+            raise FileNotFoundError(2, "No such file or directory", "/dev/i2c-1")
+    monkeypatch.setattr(imu_mod, "MPU6050", NoBus)
+    video = write_sim_video(tmp_path / "v.avi", "approach_person", seconds=2.0)
+    cfg = _live_cfg(tmp_path, video)
+    cfg.imu.enabled = True
+    cfg.ultrasonic.enabled = cfg.radar.enabled = False
+    audio = RecordingAudio()
+    run_live(cfg, max_seconds=1.5, fake_sensors=False, detector=NullDetector(), audio=audio)
+    system = audio.texts("SYSTEM")
+    assert system.count("tilt sensor not working") == 1
+    assert "soundvision ready" in system
+    # with a working (here: fake) tilt sensor nothing is said
+    audio = RecordingAudio()
+    run_live(cfg, max_seconds=0.5, fake_sensors=True, detector=NullDetector(), audio=audio)
+    assert "tilt sensor not working" not in audio.texts()
+
+
+def test_several_start_up_problems_are_all_heard():
+    """They used to share one key, so a later one replaced an earlier one still waiting to play."""
+    import numpy as np
+    from soundvision.audio.system import _Mixer
+    from soundvision.types import Priority
+    m = _Mixer(48000, np.zeros(10, np.float32), 1.0)
+    for words in ("object detection not available", "tilt sensor not working"):
+        m.submit(Priority.SYSTEM, "startup:" + words, np.zeros((100, 2), np.float32), 0.0, False, words)
+    assert [i.text for i in m.queue] == ["object detection not available", "tilt sensor not working"]
+
+
+def test_time_pipeline_counts_alerts_by_type_priority_and_repeats():
+    import time_pipeline as tp
+    alerts = [
+        (0.0, "WARNING", "warn:camera:1", "person ahead near"),
+        (4.0, "WARNING", "warn:camera:1", "person ahead left near"),     # same track within 10 s
+        (5.0, "URGENT", "urgent:camera:1", "stop"),                     # same track again
+        (16.0, "WARNING", "warn:camera:1", "person ahead near"),        # 11 s later: not a repeat
+        (20.0, "WARNING", "warn:camera:2", "chair ahead near"),
+        (21.0, "SYSTEM", "sys:camera", "camera not working"),
+        (30.0, "INFO", "info:steps", "steps near"),
+        (40.0, "WARNING", "warn:ultrasonic:obstacle", "obstacle ahead very close"),
+    ]
+    s = tp.alert_stats(alerts, 60.0)
+    assert s["total"] == 8 and s["per_minute"] == 8.0
+    assert s["by_priority"] == {"WARNING": 5, "URGENT": 1, "SYSTEM": 1, "INFO": 1}
+    assert s["tracked"] == 5 and s["repeats"] == 2
+    assert s["rows"][("obstacle warning", "WARNING")] == [5, 1]
+    assert s["rows"][("stop", "URGENT")] == [1, 1]
+    text = "\n".join(tp.alert_lines(alerts, 60.0))
+    assert "8 spoken alerts in 1.0 min: 8.0 per minute" in text
+    assert "| stop | URGENT | 1 | 1.0 | 1 |" in text
+    assert "| system: camera | SYSTEM | 1 | 1.0 | 0 |" in text
+    assert "Repeats: 2 of the 5" in text
+    assert "0 spoken alerts" in "\n".join(tp.alert_lines([], 30.0))
+
+
+def test_time_pipeline_writes_the_alert_section(tmp_path):
+    import time_pipeline as tp
+    from soundvision.audio import RecordingAudio
+    from soundvision.detector import NullDetector
+    from soundvision.fakes import write_sim_video
+    video = write_sim_video(tmp_path / "v.avi", "approach_person", seconds=1.0)
+    args = tp.parse_args(["--laptop", "--video", video, "--seconds", "2", "--out", str(tmp_path / "t"),
+                          "--config", "none"])
+
+    class OnePerson(NullDetector):
+        n = 0
+
+        def detect(self, frame):                # a person, once the 30 warm-up frames are over
+            from soundvision.types import Detection
+            self.n += 1
+            h, w = frame.shape[:2]
+            return [Detection((0.35 * w, 0.35 * h, 0.6 * w, 0.95 * h), 0.9, 0)] if self.n > 40 else []
+    folder = tp.run(args, audio=RecordingAudio(), detector=OnePerson())
+    text = (folder / "summary.md").read_text()
+    assert text.startswith("# Pipeline timing")
+    assert "## Alerts" in text and "per minute" in text and "| obstacle warning | WARNING |" in text
+    assert (folder / "alerts.csv").read_text().startswith("t_s,priority,type,key,text")

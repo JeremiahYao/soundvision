@@ -18,7 +18,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .config import Config
 from .sensors.buttons import AHEAD_HOLD, AHEAD_PRESS, MODE_PRESS, SHUTDOWN
-from .types import Alert, ModuleEvent, Obstacle, Priority, Scene, SystemStatus
+from .types import SIDE_BORDER_M, Alert, ModuleEvent, Obstacle, Priority, Scene, SystemStatus
 
 
 # Typical walking pace, used to turn a fast mover's arrival time into a distance word.
@@ -35,6 +35,25 @@ def clamp(x: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, x))
 
 
+def side_with_hysteresis(lateral_m: float, prev: Optional[str], margin: float) -> str:
+    """left / ahead / right for an object at lateral_m (+ = right). With the
+    word said before (prev), keep it until the object is `margin` past the
+    border, so jitter on the border doesn't flip it."""
+    b = SIDE_BORDER_M
+    raw = "left" if lateral_m < -b else ("right" if lateral_m > b else "ahead")
+    if prev is None or prev == raw or prev not in ("left", "ahead", "right"):
+        return raw
+    if prev == "ahead":
+        return raw if abs(lateral_m) > b + margin else "ahead"
+    if prev == "left":
+        if lateral_m > b + margin:
+            return "right"
+        return "left" if lateral_m < -b + margin else "ahead"
+    if lateral_m < -b - margin:                 # prev == "right"
+        return "left"
+    return "right" if lateral_m > b - margin else "ahead"
+
+
 class AlertEngine:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -49,6 +68,9 @@ class AlertEngine:
         self._warn_seen = -1e9                  # last time a warning obstacle was present
         self._last_beep: Optional[BeepState] = None
         self._announced: Dict[str, Tuple[float, float]] = {}  # label|side -> (time, rank)
+        self._track_said: Dict[str, Tuple[float, float]] = {}  # track -> (time, rank)
+        self._urgent_said: Dict[str, Tuple[float, float]] = {}  # track -> (time, distance)
+        self._sides: Dict[str, Tuple[str, float]] = {}  # track -> (spoken side, last seen)
         self._clear_since: Optional[float] = None
         self._had_warning = False
         self._last_alert: Optional[Alert] = None
@@ -96,9 +118,16 @@ class AlertEngine:
             return float(max(1, int(round(o.forward_m))))
         return {"very close": 0.0, "near": 1.0, "far": 2.0}.get(words, 0.0)
 
-    @staticmethod
-    def side_words(o: Obstacle) -> str:
-        side = o.side
+    def spoken_side(self, o: Obstacle) -> str:
+        """left / ahead / right with hysteresis: a tracked object keeps its side
+        word until it is side_hysteresis_m past the border."""
+        if o.behind:
+            return "behind"
+        prev = self._sides.get(o.key)
+        return side_with_hysteresis(o.lateral_m, prev[0] if prev else None, self.a.side_hysteresis_m)
+
+    def side_words(self, o: Obstacle) -> str:
+        side = self.spoken_side(o)
         if side == "behind":
             return "behind you"
         return "ahead" if side == "ahead" else f"ahead {side}"
@@ -114,15 +143,15 @@ class AlertEngine:
             frags.append(space)
         return frags
 
-    @staticmethod
-    def space_hint(o: Obstacle, free_sides: Sequence[str]) -> Optional[str]:
+    def space_hint(self, o: Obstacle, free_sides: Sequence[str]) -> Optional[str]:
         if not free_sides:
             return None
-        if o.side == "left" and "right" in free_sides:
+        side = self.spoken_side(o)
+        if side == "left" and "right" in free_sides:
             return "space on right"
-        if o.side == "right" and "left" in free_sides:
+        if side == "right" and "left" in free_sides:
             return "space on left"
-        if o.side == "ahead":
+        if side == "ahead":
             prefer = "left" if o.lateral_m > 0 else "right"
             if prefer in free_sides:
                 return f"space on {prefer}"
@@ -136,6 +165,13 @@ class AlertEngine:
         return clamp(o.lateral_m / 1.0, -1.0, 1.0)
 
     # -- helpers ---------------------------------------------------------------
+    def _forget_old(self, now: float, keep_s: float = 60.0) -> None:
+        """Forget tracks not seen or said for a minute (the dicts stay small)."""
+        for d in (self._sides, self._track_said, self._urgent_said):
+            if len(d) > 64:
+                for k in [k for k, v in d.items() if now - v[1 if d is self._sides else 0] > keep_s]:
+                    del d[k]
+
     def _ready(self, key: str, cooldown: float, now: float) -> bool:
         return now - self._last.get(key, -1e9) >= cooldown
 
@@ -152,6 +188,9 @@ class AlertEngine:
         out: List[Alert] = []
         front = [o for o in scene.obstacles if not o.behind]
         corridor = sorted((o for o in front if o.in_corridor), key=lambda o: o.forward_m)
+        for o in front:
+            self._sides[o.key] = (self.spoken_side(o), now)
+        self._forget_old(now)
 
         # 1. URGENT: collision likely within about 1-2 seconds
         stop_hw = self.cfg.corridor.stop_half_width_m
@@ -162,11 +201,17 @@ class AlertEngine:
             close = o.forward_m <= self.urgent_distance(o) and o.closing_mps > 0.2
             if o.ttc_s <= self.a.urgent_ttc_s and (fast or close):
                 key = "urgent:" + o.key
+                # The same object again, no closer than at its last "stop": a
+                # wobbling distance estimate, not a new danger.
+                last = self._urgent_said.get(o.key)
+                same_again = (last is not None and now - last[0] < self.a.urgent_repeat_s
+                              and o.forward_m > last[1] - self.a.urgent_closer_m)
                 # one "stop" is enough: no second one for a few seconds, whatever triggered it
-                if self._ready(key, self.a.urgent_cooldown_s, now) and \
+                if not same_again and self._ready(key, self.a.urgent_cooldown_s, now) and \
                         now - self._last_urgent_any >= self.a.urgent_cooldown_s:
                     self._mark(key, now)
                     self._last_urgent_any = now
+                    self._urgent_said[o.key] = (now, o.forward_m)
                     self._emit(out, Alert(Priority.URGENT, key, ["stop"], tone="urgent",
                                           pan=self.pan_for(o), interrupt=True, created=now))
                 break
@@ -198,16 +243,26 @@ class AlertEngine:
             beep = BeepState(self.a.beep_fast_s + frac * (self.a.beep_slow_s - self.a.beep_fast_s),
                              self.pan_for(nearest))
             self._last_beep = beep
-            self._warn_key, self._warn_side = nearest.key, nearest.side
-            # Announce by what the user hears (label + side), not by track id, so a
-            # re-detected person is not announced again with the same words.
-            say_key = f"{nearest.label}|{nearest.side}"
+            side = self.spoken_side(nearest)
+            self._warn_key, self._warn_side = nearest.key, side
+            # Not again within warn_repeat_s for the same object (by track, so
+            # a side word that changes doesn't make it new), nor for the same
+            # words (a re-detected person gets a new track but sounds the same).
+            # Sooner only when it comes into a closer distance band.
+            say_key = f"{nearest.label}|{side}"
             rank = self.distance_rank(nearest)
-            last = self._announced.get(say_key)
-            fresh = last is None or now - last[0] >= self.a.warn_repeat_s
-            closer = last is not None and rank < last[1]
-            if fresh or closer:
+            by_words = self._announced.get(say_key)
+            by_track = self._track_said.get(nearest.key)
+
+            def fresh(last):
+                return last is None or now - last[0] >= self.a.warn_repeat_s
+            if by_track is not None:
+                closer = rank < by_track[1]
+            else:
+                closer = by_words is not None and rank < by_words[1]
+            if (fresh(by_words) and fresh(by_track)) or closer:
                 self._announced[say_key] = (now, rank)
+                self._track_said[nearest.key] = (now, rank)
                 self._warn_rank = rank
                 self._emit(out, Alert(Priority.WARNING, "warn:" + nearest.key,
                                       self.describe(nearest, scene.free_sides),

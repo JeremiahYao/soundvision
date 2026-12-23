@@ -164,9 +164,10 @@ def _ms(x: float) -> str:
 
 def summary_markdown(rows: List[Dict[str, float]], info: Dict[str, object],
                      camera_fps: Optional[float] = 30.0, video_note: Optional[float] = None,
-                     background: Optional[str] = None) -> str:
+                     background: Optional[str] = None, alerts: Optional[List[str]] = None) -> str:
     """video_note: for a video run, the device camera's fps (said in a note).
-    background: a line about work done beside the main loop."""
+    background: a line about work done beside the main loop. alerts: the
+    Alerts section (alert_lines)."""
     a = analyse(rows, camera_fps)
     st = a["stats"]
     loop = a["loop_ms"]
@@ -228,6 +229,8 @@ def summary_markdown(rows: List[Dict[str, float]], info: Dict[str, object],
                "they are already C code inside, so a C++ rewrite would gain less there than the table "
                "suggests. The verdict is an upper bound.")
     out.append("")
+    if alerts:
+        out += alerts
     out.append("## Run the simulator at this speed")
     out.append("")
     out.append("```")
@@ -413,6 +416,7 @@ class StopAfter:
         self.detector = self.depth_model = "?"
         self.problems: List[str] = []
         self.background_ms: List[float] = []
+        self.alerts: List[tuple] = []           # (seconds, priority, key, text) after warm-up
 
     def on_start(self, live) -> None:
         self.detector = type(live.detector).__name__ if live.detector is not None else "none"
@@ -427,6 +431,9 @@ class StopAfter:
             return
         if self.t0 is None and self.sink.rows:
             self.t0 = time.monotonic()
+        if self.t0 is not None and res is not None:
+            t = time.monotonic() - self.t0
+            self.alerts += [(t, a.priority.name, a.key, a.text) for a in res.alerts]
         if self.t0 is not None and time.monotonic() - self.t0 >= self.seconds:
             self.done = True
 
@@ -434,6 +441,82 @@ class StopAfter:
         # the steps/zebra check runs beside the main loop: its own times
         patterns = getattr(getattr(live, "pipe", None), "patterns", None)
         self.background_ms = list(getattr(patterns, "check_ms", []))
+
+
+REPEAT_WINDOW_S = 10.0
+
+
+def alert_type(key: str) -> str:
+    kind, _, rest = key.partition(":")
+    if kind == "urgent":
+        return "stop"
+    if kind == "warn":
+        return "obstacle warning"
+    if kind == "sys":
+        return f"system: {rest}"
+    if kind == "info":
+        return rest.replace("_", " ")
+    return {"rear": "approaching from behind", "clear": "path clear"}.get(kind, kind)
+
+
+def alert_track(key: str) -> Optional[str]:
+    """The tracked object an obstacle alert is about ("camera:12"), if any."""
+    kind, _, rest = key.partition(":")
+    if kind in ("urgent", "warn") and rest.rpartition(":")[2].isdigit():
+        return rest
+    return None
+
+
+def alert_stats(alerts: Sequence[tuple], seconds: float) -> Dict[str, object]:
+    """alerts: (time s, priority name, key, text). Counts per type and priority,
+    per minute, and how many were about a tracked object already announced in
+    the REPEAT_WINDOW_S before (repeats)."""
+    minutes = max(seconds, 1e-9) / 60.0
+    rows: Dict[tuple, List[int]] = {}
+    last_said: Dict[str, float] = {}
+    repeats = 0
+    tracked = 0
+    for t, prio, key, _ in sorted(alerts):
+        r = rows.setdefault((alert_type(key), prio), [0, 0])
+        r[0] += 1
+        track = alert_track(key)
+        if track is not None:
+            tracked += 1
+            if t - last_said.get(track, -1e9) <= REPEAT_WINDOW_S:
+                repeats += 1
+                r[1] += 1
+            last_said[track] = t
+    by_priority: Dict[str, int] = {}
+    for (_, prio), (n, _) in rows.items():
+        by_priority[prio] = by_priority.get(prio, 0) + n
+    return {"total": len(alerts), "minutes": minutes, "per_minute": len(alerts) / minutes,
+            "rows": rows, "by_priority": by_priority, "repeats": repeats, "tracked": tracked}
+
+
+PRIORITY_ORDER = ["URGENT", "WARNING", "SYSTEM", "INFO"]
+
+
+def alert_lines(alerts: Sequence[tuple], seconds: float) -> List[str]:
+    s = alert_stats(alerts, seconds)
+    out = ["## Alerts", ""]
+    out.append(f"* {s['total']} spoken alerts in {s['minutes']:.1f} min: {s['per_minute']:.1f} per minute "
+               "(warning beeps and start-up messages are not counted)")
+    if s["total"]:
+        out.append("* By priority: " + ", ".join(
+            f"{p} {s['by_priority'][p]} ({s['by_priority'][p] / s['minutes']:.1f}/min)"
+            for p in PRIORITY_ORDER if p in s["by_priority"]))
+        out.append(f"* Repeats: {s['repeats']} of the {s['tracked']} alerts about a tracked object came "
+                   f"within {REPEAT_WINDOW_S:g} s of an earlier one about the same object (the same "
+                   "track; a person lost and found again gets a new track and is not counted)")
+        out.append("")
+        out.append(f"| Type | Priority | count | per minute | repeats within {REPEAT_WINDOW_S:g} s |")
+        out.append("|---|---|---:|---:|---:|")
+        order = sorted(s["rows"].items(), key=lambda kv: (PRIORITY_ORDER.index(kv[0][1])
+                                                          if kv[0][1] in PRIORITY_ORDER else 9, -kv[1][0]))
+        for (kind, prio), (n, rep) in order:
+            out.append(f"| {kind} | {prio} | {n} | {n / s['minutes']:.1f} | {rep} |")
+    out.append("")
+    return out
 
 
 def background_line(check_ms: Sequence[float]) -> Optional[str]:
@@ -533,10 +616,16 @@ def run(args, audio=None, detector=None) -> Path:
     text = summary_markdown(sink.rows, info,
                             camera_fps=(args.video_fps if args.video else cfg.camera.fps),
                             video_note=cfg.camera.fps if args.video and not args.video_fps else None,
-                            background=background_line(stopper.background_ms))
+                            background=background_line(stopper.background_ms),
+                            alerts=alert_lines(stopper.alerts, args.seconds))
+    with open(folder / "alerts.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["t_s", "priority", "type", "key", "text"])
+        for t, prio, key, words in stopper.alerts:
+            w.writerow([f"{t:.2f}", prio, alert_type(key), key, words])
     (folder / "summary.md").write_text(text)
     print(text)
-    print(f"\nSaved {folder / 'frames.csv'} and {folder / 'summary.md'}")
+    print(f"\nSaved {folder / 'frames.csv'}, {folder / 'alerts.csv'} and {folder / 'summary.md'}")
     return folder
 
 

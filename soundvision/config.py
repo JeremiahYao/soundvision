@@ -270,9 +270,19 @@ class AlertConfig:
     # Beep interval at the closest and furthest warning distance.
     beep_fast_s: float = 0.15
     beep_slow_s: float = 0.9
-    # Repeat the warning phrase for the same obstacle after this long.
+    # Repeat the warning phrase for the same obstacle after this long. Sooner
+    # only when it comes into a closer distance band: not because its side word
+    # changed, and not for a re-detected object with the same words.
     warn_repeat_s: float = 6.0
+    # The side word (left / ahead / right) of a tracked object changes only once
+    # it is this far past the border, so it doesn't flip on the border.
+    side_hysteresis_m: float = 0.10
     urgent_cooldown_s: float = 2.5
+    # "stop" again for the same object within urgent_repeat_s only once it is
+    # urgent_closer_m closer than at its last "stop". A new object, or one that
+    # came closer, gets "stop" at once as before.
+    urgent_repeat_s: float = 6.0
+    urgent_closer_m: float = 0.15
     info_cooldown_s: float = 20.0
     system_cooldown_s: float = 45.0
     # "Path clear" only after the corridor has been clear this long.

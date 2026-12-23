@@ -78,6 +78,10 @@ class Detection:
         return ((self.box[0] + self.box[2]) / 2.0, (self.box[1] + self.box[3]) / 2.0)
 
 
+# Left/ahead/right border: this far to the side of the walking line (m).
+SIDE_BORDER_M = 0.35
+
+
 @dataclass
 class Obstacle:
     source: str                 # "camera", "depth", "ultrasonic" or "radar"
@@ -103,9 +107,9 @@ class Obstacle:
     def side(self) -> str:
         if self.behind:
             return "behind"
-        if self.lateral_m < -0.35:
+        if self.lateral_m < -SIDE_BORDER_M:
             return "left"
-        if self.lateral_m > 0.35:
+        if self.lateral_m > SIDE_BORDER_M:
             return "right"
         return "ahead"
 

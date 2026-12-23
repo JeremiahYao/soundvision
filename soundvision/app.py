@@ -106,7 +106,8 @@ def run_live(cfg: Config, hooks=(), max_seconds: Optional[float] = None,
     pipe, audio, camera = live.pipe, live.audio, live.camera
 
     for words in live.problems:
-        pipe.say(Alert(Priority.SYSTEM, "startup", [words], tone="system",
+        # each its own key: alerts with the same key replace each other in the queue
+        pipe.say(Alert(Priority.SYSTEM, "startup:" + words, [words], tone="system",
                        created=time.monotonic()), time.monotonic())
     for h in hooks:
         h.on_start(live)
