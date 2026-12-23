@@ -37,7 +37,7 @@ When everything is ticked, finish with a short plain-English message for a stude
 
 ## Checklist
 
-- [ ] 1. Map. Read deploy/install.sh, tools/check_hardware.py, soundvision/monitors.py, capture.py, live.py, app.py, audio/system.py, modules/ground_patterns.py, the alert engine and its repeat suppression, and tools/time_pipeline.py. Write in the progress file where each problem (a-f) comes from.
+- [x] 1. Map. Read deploy/install.sh, tools/check_hardware.py, soundvision/monitors.py, capture.py, live.py, app.py, audio/system.py, modules/ground_patterns.py, the alert engine and its repeat suppression, and tools/time_pipeline.py. Write in the progress file where each problem (a-f) comes from.
 - [ ] 2. I2C and UARTs (a). Make install.sh load i2c-dev at every boot (e.g. /etc/modules-load.d/i2c-dev.conf, or raspi-config nonint do_i2c 0), so /dev/i2c-1 exists after install + reboot. While there, check that uart0 (GPIO 14/15) and uart2-pi5 (GPIO 4/5) create the device names config.yaml expects, and that no serial console uses those pins. install.sh must stay safe to run again. In check_hardware.py system, add a FAIL line, with the command that fixes it, if /dev/i2c-1 or either UART device is missing.
 - [ ] 3. False "camera not working" (b). No camera alarm until the first frame has arrived, or until a start-up grace period of about 10 s has passed with no frame at all. After the first frame, keep the current 1.5 s rule. Add tests for: slow start (no alarm), camera never starts (alarm after the grace period), camera stops later (alarm after 1.5 s).
 - [ ] 4. False "restarted" (c). Find out how a restart is detected. A clean systemctl stop, a Ctrl+C, or a manual run must say "ready". Only a real crash or watchdog restart says "restarted". Add a test.
@@ -56,5 +56,30 @@ When everything is ticked, finish with a short plain-English message for a stude
 - [ ] 9. Quieter output (f). Hide libcamera INFO/WARN lines in the app and the tools (set LIBCAMERA_LOG_LEVELS before picamera2 is imported), unless --verbose is given.
 - [ ] 10. Finish. Run the full test suite, the Tk app tests, and all scenarios with both configs; everything must pass. Update README and docs/first-pi-test.md for anything that changed (the I2C fix, how to read the alert statistics). Open a PR to main titled "Fixes from the first Pi test". Don't merge it.
 
+## Where each problem comes from (item 1)
+
+**a) No /dev/i2c-1.** `deploy/install.sh` adds `dtparam=i2c_arm=on` to `/boot/firmware/config.txt`. That turns the I2C controller on (GPIO 2/3), but the `/dev/i2c-N` files only appear when the `i2c-dev` kernel module is loaded, and nothing loads it: not `/etc/modules`, not `/etc/modules-load.d`, not `raspi-config`. `live.py` then fails opening `MPU6050` (`smbus2.SMBus(1)` → `/dev/i2c-1`), logs "IMU not available" and carries on with the configured tilt. UARTs: `dtparam=uart0=on` makes `/dev/ttyAMA0` on GPIO 14/15, and `dtoverlay=uart2-pi5` makes `/dev/ttyAMA2` on GPIO 4/5. These match config.yaml's `ultrasonic.port` and `radar.port`. On the Pi 5 the serial console goes to the debug connector (`ttyAMA10`). It would use GPIO 14/15 only if `cmdline.txt` had `console=ttyAMA0` or config.txt had `dtparam=uart0_console`, and install.sh checks neither. `check_hardware.py system` checks memory, zram, SD card and power, but not the device files.
+
+**b) False "camera not working".** `Monitors.__init__` sets `_camera_last_ok = start_time` (the moment `Live` started, before the models load). In `update()`, a frame of `None` (from `camera.latest()` timing out, or `NoCamera`) gives `camera_ok = now - _camera_last_ok < 1.5`. Live start-up (Hailo models, voice, camera start) takes longer than 1.5 s, and the first `latest()` call waits up to 1 s for the first frame. So the first `None` frame after start-up comes more than 1.5 s after `start_time`, and the alarm goes off before any frame has arrived. The alert engine's `system_cooldown_s` (45 s) then stops it repeating.
+
+**c) False "restarted".** `app.run_live` uses `watchdog.CrashMarker`, a file `logs/running.marker`. It is created at start and deleted only when the loop ends with exit code 0, at the very end of the `finally`. If the file is there at the next start, the run says "soundvision restarted". It is left behind whenever the process ends some other way than a clean loop exit:
+- the marker is set before `Live()` is built and before the SIGTERM/SIGINT handlers are installed (and outside the `try`). A `systemctl stop` (SIGTERM) or Ctrl+C (KeyboardInterrupt) during start-up, which loads the models and voice for several seconds, kills the process with the marker left;
+- an exception in `live.stop()` skips `marker.clear()`;
+- systemd's SIGKILL after the stop timeout.
+
+The service and a manual run share the same file (`WorkingDirectory` is the repo, `log_dir` is `logs`), so a service stopped like that makes the next manual run say "restarted". A manual run (no systemd) can never be an automatic restart, but the code doesn't check for that.
+
+**d) Sound card.** `AudioSystem.start()` → `_open_stream()`: no device whose name contains `audio.device` ("USB") → warning "not found; using default" → `sd.OutputStream(device=None)` on a Pi without any sound output raises "Error querying device -1" → `print_text = True` for good. Nothing looks again. PortAudio only reads the device list when it starts (`Pa_Initialize`), so a card plugged in later is invisible unless PortAudio is restarted (`sd._terminate(); sd._initialize()`).
+
+**e) Too many alerts.** `alerts.AlertEngine.update`, part 3: the repeat suppression of corridor warnings is keyed on `f"{label}|{side}"` (what is said), not on the track. `Obstacle.side` is a hard threshold at lateral ±0.35 m, with no hysteresis. A person near the border, or whose box jitters at ~1 m on a screen, flips between left/ahead/right, and each new side is a new key, so it is announced again at once. `warn_repeat_s` (6 s) then repeats each key, and a new closer distance word also re-announces. URGENT "stop": `urgent_cooldown_s` 2.5 s between any two stops. On the desk, objects ~1 m away in the corridor with a closing speed from box-size noise give ttc < 1.5 s, so "stop" every few seconds is the rule working on bad input (camera not at chest height, no tilt sensor). Item 7 must not change that rule. The tilt sensor missing is only logged ("IMU not available"), never said.
+
+**f) libcamera log lines.** libcamera writes INFO/WARN to stderr from C++ when Picamera2 starts the camera (`capture.PiCamera._open` imports `picamera2`; `check_hardware.py camera` does the same). Its level is set by the environment variable `LIBCAMERA_LOG_LEVELS`, read when libcamera starts, and nothing sets it.
+
+**Item 6 context (ground patterns):** `GroundPatternModule.update` runs every `modules.ground_check_every` (3) frames, inside `Pipeline.step`. It does a bird's-eye warp, a zebra score, step edges, then `fit_stairs`: a search over stair models with Python loops. To be profiled in item 6.
+
+**Timing tool:** `tools/time_pipeline.py` runs `app.run_live` with `soundvision/timing.py` on. Its summary doesn't count alerts yet (item 7a).
+
 ## Log
+
+- Item 1: read the files and wrote the map above.
 
