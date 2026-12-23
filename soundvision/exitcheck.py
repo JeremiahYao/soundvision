@@ -123,10 +123,15 @@ class _Gradients:
 
 def classify_exit(frame: Optional[np.ndarray], ground: GroundModel, range_m: float,
                   sensor_height_m: float, top_edge_rad: float,
-                  trace: Optional[list] = None) -> ExitVerdict:
+                  trace: Optional[list] = None, walked_m: float = 0.0) -> ExitVerdict:
     """ground must already have the current pose (pipeline.step sets it).
     trace, if given, receives (kind, where, (u0, v0), (u1, v1), strength) for
-    every line checked (tools/exit_check_photo.py draws them)."""
+    every line checked (tools/exit_check_photo.py draws them).
+    walked_m: how far the user walked between the reading that lost the echo
+    and the picture (the loss can come from a reading taken up to a frame
+    before it). The post lines are moved that much closer; the overhead edge
+    is looked for both where it was and that much closer, so this can only
+    make the check keep the hold more, never less, for an awning."""
     if frame is None:
         return ExitVerdict(False, reason="no picture")
     grads = _Gradients(frame)
@@ -137,7 +142,9 @@ def classify_exit(frame: Optional[np.ndarray], ground: GroundModel, range_m: flo
     lines, kinds = [], []
     for a_deg in SIDE_ANGLES_DEG:
         a = math.radians(a_deg)
-        f, lat = range_m * math.cos(a), range_m * math.sin(a)
+        f, lat = range_m * math.cos(a) - walked_m, range_m * math.sin(a)
+        if f < 0.2:
+            continue
         for side in (-1.0, 1.0):
             # side: a post's inner edge rising from the floor
             lines.append(((f, side * lat, POST_HEIGHTS[0]), (f, side * lat, POST_HEIGHTS[1])))
@@ -145,14 +152,15 @@ def classify_exit(frame: Optional[np.ndarray], ground: GroundModel, range_m: flo
     # top: a horizontal edge across the path where the beam's top edge is
     # (give or take the chest bounce, and up to 0.2 s of walking since the
     # last reading)
-    for walked in (0.0, 0.06, 0.12, 0.18):
-        for d_deg in (-3, -2, -1, 0, 1, 2, 3):
-            b = top_edge_rad + math.radians(d_deg)
-            f = range_m * (math.cos(b) - walked)
-            z = sensor_height_m + range_m * math.sin(b)
-            if f >= 0.2:
-                lines.append(((f, -PATH_HALF_M, z), (f, PATH_HALF_M, z)))
-                kinds.append(("awning", ""))
+    for since in ((0.0, walked_m) if walked_m > 0.0 else (0.0,)):
+        for walked in (0.0, 0.06, 0.12, 0.18):
+            for d_deg in (-3, -2, -1, 0, 1, 2, 3):
+                b = top_edge_rad + math.radians(d_deg)
+                f = range_m * (math.cos(b) - walked) - since
+                z = sensor_height_m + range_m * math.sin(b)
+                if f >= 0.2:
+                    lines.append(((f, -PATH_HALF_M, z), (f, PATH_HALF_M, z)))
+                    kinds.append(("awning", ""))
     ends = [p for line in lines for p in line]
     u, v, ok = ground.project([p[0] for p in ends], [p[1] for p in ends], [p[2] for p in ends])
     best_post, aw = (0.0, ""), 0.0

@@ -140,7 +140,11 @@ class SimWorld:
         self.ground = GroundModel(camera, cfg.mount.camera_height_m)
         self.t = 0.0
         self.travelled = 0.0
-        self.rng = random.Random(seed)
+        self.rng = random.Random(seed)                  # camera detections
+        # The sensors' noise has streams of its own, so how often they read
+        # doesn't change the camera's detections (and the other way round).
+        self._us_rng = random.Random(seed * 7919 + 1)
+        self._radar_rng = random.Random(seed * 7919 + 2)
         self._events = sorted(scenario.events, key=lambda e: e[0])
         self._det_queue: List[List[Detection]] = []
         self._us_next, self._us_value = 0.0, None
@@ -454,7 +458,7 @@ class SimWorld:
             self._us_value = self.specs.ultra_max_m + 1.5   # nothing: out of range
         else:
             acc = 0.01 + 0.003 * best
-            self._us_value = best + self.rng.uniform(-acc, acc)
+            self._us_value = best + self._us_rng.uniform(-acc, acc)
         return self._us_value
 
     @staticmethod
@@ -508,7 +512,7 @@ class SimWorld:
                 continue
             if not self._in_radar_vfov(d, bottom, top):
                 continue
-            d = d + self.rng.gauss(0.0, sp.radar_noise_m)
+            d = d + self._radar_rng.gauss(0.0, sp.radar_noise_m)
             # sensor faces backward: its +x is the user's left
             out.append(RadarTarget(x_mm=int(-lat * 1000), y_mm=int(d * 1000),
                                    speed_cms=0, resolution_mm=360))
