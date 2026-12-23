@@ -791,3 +791,61 @@ def test_time_pipeline_writes_the_alert_section(tmp_path):
     assert text.startswith("# Pipeline timing")
     assert "## Alerts" in text and "per minute" in text and "| obstacle warning | WARNING |" in text
     assert (folder / "alerts.csv").read_text().startswith("t_s,priority,type,key,text")
+
+
+# ---------------------------------------------------------------------------
+# f) libcamera's INFO/WARN lines hidden unless --verbose
+
+
+def test_libcamera_is_quiet_unless_verbose(monkeypatch):
+    import soundvision.capture as capture
+    monkeypatch.setattr(capture, "_libcamera_verbose", False)
+    env = {}
+    capture.quiet_libcamera(env)
+    assert env == {"LIBCAMERA_LOG_LEVELS": "*:ERROR"}
+    env = {"LIBCAMERA_LOG_LEVELS": "*:DEBUG"}               # set by the user: kept
+    capture.quiet_libcamera(env)
+    assert env["LIBCAMERA_LOG_LEVELS"] == "*:DEBUG"
+    monkeypatch.delenv("LIBCAMERA_LOG_LEVELS", raising=False)
+    capture.set_libcamera_verbose(True)
+    env = {}
+    capture.quiet_libcamera(env)
+    assert env == {}
+    import os
+    assert "LIBCAMERA_LOG_LEVELS" not in os.environ
+
+
+def test_libcamera_level_is_set_before_picamera2_is_imported(monkeypatch):
+    import importlib.abc
+    import os
+    import soundvision.capture as capture
+    from soundvision.config import CameraConfig
+    monkeypatch.setattr(capture, "_libcamera_verbose", False)
+    monkeypatch.delenv("LIBCAMERA_LOG_LEVELS", raising=False)
+    monkeypatch.delitem(sys.modules, "picamera2", raising=False)
+    seen = []
+
+    class Watch(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path=None, target=None):
+            if name == "picamera2":
+                seen.append(os.environ.get("LIBCAMERA_LOG_LEVELS"))
+                raise ImportError("no picamera2 here")
+            return None
+    monkeypatch.setattr(sys, "meta_path", [Watch()] + sys.meta_path)
+    cam = capture.PiCamera(CameraConfig())
+    with pytest.raises(ImportError):
+        cam._open()
+    assert seen == ["*:ERROR"]
+
+
+def test_verbose_flag_in_the_app_and_the_tools(monkeypatch):
+    import soundvision.capture as capture
+    import time_pipeline as tp
+    from soundvision.app import parse_args
+    monkeypatch.setattr(capture, "_libcamera_verbose", False)
+    assert parse_args(["--verbose"]).verbose and not parse_args([]).verbose
+    assert tp.parse_args(["--verbose"]).verbose
+    import check_hardware as ch
+    monkeypatch.setattr(ch, "check_system", lambda: True)
+    ch.main(["system", "--verbose", "--config", "none"])
+    assert capture._libcamera_verbose is True

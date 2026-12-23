@@ -642,6 +642,7 @@ def parse_args(argv=None):
     ap.add_argument("--out", default="logs/timing/", help="folder for the results (default logs/timing/)")
     ap.add_argument("--config", default="config.yaml", help="settings file ('none' for the defaults)")
     ap.add_argument("--compare", nargs=2, metavar=("A.csv", "B.csv"), help="show two runs side by side")
+    ap.add_argument("--verbose", action="store_true", help="also show libcamera's INFO and WARN lines")
     return ap.parse_args(argv)
 
 
@@ -657,6 +658,8 @@ def main(argv=None, audio=None, detector=None) -> int:
         return 0
     import logging
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    from soundvision.capture import set_libcamera_verbose
+    set_libcamera_verbose(args.verbose)
     run(args, audio=audio, detector=detector)
     return 0
 

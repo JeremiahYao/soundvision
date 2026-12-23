@@ -20,6 +20,7 @@ Options:
     --video FILE    read camera frames from a video file
     --config FILE   settings file (default config.yaml)
     --log FILE      radar: write every target to this CSV (see tools/radar_report.py)
+    --verbose       also show libcamera's INFO and WARN lines
 """
 from __future__ import annotations
 
@@ -530,7 +531,10 @@ def main(argv=None) -> int:
     ap.add_argument("--config", default="config.yaml")
     ap.add_argument("--log", default="", help="radar: CSV of every target")
     ap.add_argument("--every", type=float, default=5.0, help="soak: seconds between rows")
+    ap.add_argument("--verbose", action="store_true", help="also show libcamera's INFO and WARN lines")
     a = ap.parse_args(argv)
+    from soundvision.capture import set_libcamera_verbose
+    set_libcamera_verbose(a.verbose)
     LAPTOP = a.laptop or bool(a.video)
     cfg = load_config(a.config, laptop_overrides(a.video) if LAPTOP else None)
     if LAPTOP:

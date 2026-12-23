@@ -44,6 +44,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--depth", choices=["geometry", "hailo"], help="distance mode")
     p.add_argument("--no-radar", action="store_true")
     p.add_argument("--quiet-log", action="store_true", help="only log warnings")
+    p.add_argument("--verbose", action="store_true", help="also show libcamera's INFO and WARN lines")
     p.add_argument("--record", action="store_true",
                    help="record video and sensor readings to record.dir (see soundvision/recording.py)")
     p.add_argument("--replay", metavar="FOLDER", help="run the pipeline on a recording")
@@ -280,6 +281,8 @@ def main(argv=None) -> int:
     if args.show:
         cfg.system.show_hud = True
     setup_logging(cfg, args.quiet_log or bool(args.sim))
+    from .capture import set_libcamera_verbose
+    set_libcamera_verbose(args.verbose)
     if args.sim:
         return run_sim(args.sim, cfg, args.show, args.fps)
     if args.replay:

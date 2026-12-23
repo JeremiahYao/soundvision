@@ -31,7 +31,10 @@ def main() -> int:
     ap.add_argument("--rows", type=int, default=6, help="inner corners down")
     ap.add_argument("--square-mm", type=float, required=True)
     ap.add_argument("--out", default="calibration/camera.yaml")
+    ap.add_argument("--verbose", action="store_true", help="also show libcamera's INFO and WARN lines")
     args = ap.parse_args()
+    from soundvision.capture import set_libcamera_verbose
+    set_libcamera_verbose(args.verbose)
 
     import cv2
 
