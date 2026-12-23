@@ -139,8 +139,15 @@ class _RearTrack:
         return -slope
 
 
+# The LD2450 sends a report about every 100 ms.
+REPORT_PERIOD_S = 0.1
+
+
 class Radar:
-    """Keeps short tracks of rear targets and reports approaching ones."""
+    """Keeps short tracks of rear targets and reports approaching ones.
+
+    Every report updates the tracks as it arrives (in the reader thread), so
+    none is lost however slowly the pipeline's frames come."""
 
     def __init__(self, cfg: RadarConfig, clock: Callable[[], float] = time.monotonic):
         self.cfg = cfg
@@ -166,11 +173,23 @@ class Radar:
             self.reader.stop()
 
     def _on_bytes(self, data: bytes) -> None:
-        for targets in self.parser.feed(data):
-            self.push(targets)
+        # Reports that arrive in one chunk (the reader thread was busy) were
+        # sent about REPORT_PERIOD_S apart: give them those times, ending now,
+        # not all the same time.
+        reports = self.parser.feed(data)
+        if not reports:
+            return
+        now = self.clock()
+        for i, targets in enumerate(reports):
+            self.push(targets, t=now - (len(reports) - 1 - i) * REPORT_PERIOD_S)
 
-    def push(self, targets: List[RadarTarget], t: Optional[float] = None) -> None:
+    def push(self, targets: List[RadarTarget], t: Optional[float] = None) -> bool:
+        """Add a report. One no newer than the last is dropped (a duplicate or
+        out of order), so each track's times always increase. Returns whether
+        it was used."""
         now = self.clock() if t is None else t
+        if now <= self._last_frame_t:
+            return False
         for fn in self.listeners:
             fn(now, targets)
         with self._lock:
@@ -199,6 +218,7 @@ class Radar:
             for tid, tr in list(self._tracks.items()):
                 if now - tr.history[-1][0] > 1.0:
                     del self._tracks[tid]
+        return True
 
     def is_working(self, now: float) -> bool:
         return now - self._last_frame_t <= self.cfg.stale_s

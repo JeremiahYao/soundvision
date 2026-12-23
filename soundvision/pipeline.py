@@ -128,6 +128,7 @@ class Pipeline:
         self.last: Optional[StepResult] = None
         self.recent: List[Alert] = []
         self._dets: List[Detection] = []
+        self._prev_us_t: Optional[float] = None        # newest ultrasonic reading at the last frame
         self._zoom_dets: List[Detection] = []
         self._alert_log = None
         if cfg.system.log_alerts:
@@ -177,18 +178,25 @@ class Pipeline:
                 log.warning("depth failed: %s", exc)
 
         with T.stage("sensors"):
-            us_m, us_ok, us_t = None, False, None
+            us_m, us_ok, us_t, us_earlier = None, False, None, []
             if self.ultrasonic is not None:
                 us_t = self.ultrasonic.reading_time()
                 us_ok = self.ultrasonic.is_working(now)
                 us_angle = pose.pitch_rad
-                us_m = self.ultrasonic.obstacle_distance(now, us_angle, self.cfg.mount.camera_height_m)
+                us_h = self.cfg.mount.camera_height_m
+                us_m = self.ultrasonic.obstacle_distance(now, us_angle, us_h)
+                # The sensor sends about 10 readings a second: below 10 fps more
+                # than one comes between two frames. The ones before the newest
+                # are used too, each at its own time (see SceneBuilder.build).
+                us_earlier = [(t, self.ultrasonic.as_obstacle(m, us_angle, us_h))
+                              for t, m in self.ultrasonic.readings_between(self._prev_us_t, us_t)]
+                self._prev_us_t = us_t
             radar_obs = self.radar.obstacles(now) if self.radar is not None else []
 
         with T.stage("scene"):
             self.builder.frame = frame
             scene = self.builder.build(now, pose, tracks, depth_res, self.depth, us_m, us_ok, radar_obs,
-                                       ultrasonic_t=us_t)
+                                       ultrasonic_t=us_t, ultrasonic_earlier=us_earlier)
 
         events = []
         if frame is not None:

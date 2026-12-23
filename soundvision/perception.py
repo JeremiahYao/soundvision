@@ -49,6 +49,7 @@ class SceneBuilder:
         self._us_reading_t: Optional[float] = None
         self._us_raw: Optional[Tuple[float, float]] = None
         self._us_holding = False
+        self._us_seen_t: Optional[float] = None     # newest reading time used (all readings)
         self._us_track: Optional[Tuple[float, float, float]] = None   # last tracked reading, its closing
         self._depth_history: List[Tuple[float, float]] = []
 
@@ -363,11 +364,26 @@ class SceneBuilder:
               depth: Optional[DepthResult], depth_pipe: Optional[DepthPipeline],
               ultrasonic_m: Optional[float], ultrasonic_working: bool,
               radar_obstacles: Sequence[Obstacle],
-              ultrasonic_t: Optional[float] = None) -> Scene:
+              ultrasonic_t: Optional[float] = None,
+              ultrasonic_earlier: Sequence[Tuple[float, Optional[float]]] = ()) -> Scene:
+        """ultrasonic_earlier: (time, metres or None) of the readings that came
+        since the previous frame before the newest one (ultrasonic_m at
+        ultrasonic_t). Each goes through the same tracking at its own time, as
+        if a frame had come then, so the distance history and the closing speed
+        get every reading: below 10 fps the sensor sends more than one a frame."""
         obstacles = self.camera_obstacles(tracks, now, depth, depth_pipe)
         depth_ok = depth is not None and depth.valid
 
         clear_to = depth.body_clear_to_m if depth_ok else None
+        for t, m in sorted(ultrasonic_earlier, key=lambda r: r[0]):
+            if self._us_seen_t is not None and t <= self._us_seen_t:
+                continue                         # already used, or out of order
+            if ultrasonic_t is not None and t >= ultrasonic_t:
+                continue                         # the newest is used below
+            self.ultrasonic_obstacles(m, t, clear_to, pose, t)
+            self._us_seen_t = t
+        if ultrasonic_t is not None:
+            self._us_seen_t = ultrasonic_t if self._us_seen_t is None else max(self._us_seen_t, ultrasonic_t)
         for us in self.ultrasonic_obstacles(ultrasonic_m, now, clear_to, pose, ultrasonic_t):
             # A held echo stays an obstacle of its own: merged into something else
             # (the lamp post still echoing beside a sign, a pillar the camera sees)

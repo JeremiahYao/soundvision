@@ -99,12 +99,14 @@ class SimSession:
         self.audio.set_time(w.t)
         pose = w.pose()
         frame = w.render(pose)
+        # Every reading the sensors sent since the last frame, each at its own
+        # time (about 10 a second): below 10 fps more than one per frame.
         if self.ultra is not None:
-            m = w.ultrasonic()
-            if w.us_fresh:                      # the real sensor sends each reading once
-                self.ultra.push(m, t=w.t)
+            for t, m in w.ultrasonic_readings():
+                self.ultra.push(m, t=t)
         if self.radar is not None:
-            self.radar.push(w.radar_targets(), t=w.t)
+            for t, targets in w.radar_reports():
+                self.radar.push(targets, t=t)
         rel = w.depth_map() if self.depth is not None else None
         dets = None if self.frame_detector is not None else w.detections()
         res = self.pipe.step(frame, w.t, detections=dets, depth_rel=rel)
