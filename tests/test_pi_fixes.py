@@ -93,3 +93,79 @@ def test_install_removes_only_a_console_on_the_sensor_uarts(tmp_path):
     for _ in range(2):                                            # twice: safe to run again
         subprocess.run(["sed", "-i", "-E", sed, str(f)], check=True)
     assert f.read_text() == "console=serial0,115200 console=tty1 root=PARTUUID=1 rootwait\n"
+
+
+# ---------------------------------------------------------------------------
+# b) "camera not working" only when it isn't
+
+
+def _monitors(start=100.0):
+    from soundvision.monitors import Monitors
+    cfg = load_config(None)
+    return Monitors(cfg.monitors, cfg.mount, start, read_hw=False)
+
+
+def _camera_alarm(m, now, frame=None):
+    st = m.update(now, frame, None)
+    return any(e.key == "camera" for e in st.events)
+
+
+def _frame():
+    import numpy as np
+    rng = np.random.default_rng(1)
+    return rng.integers(60, 200, (64, 48, 3), dtype=np.uint8)
+
+
+def test_slow_camera_start_gives_no_alarm():
+    m = _monitors(start=100.0)
+    t = 105.0                                     # models loaded, loop starts 5 s after start-up
+    while t < 113.0:                              # 8 s with no frame yet
+        assert not _camera_alarm(m, t), t
+        t += 1.0                                  # camera.latest() waits 1 s each time
+    m.frame(t)
+    assert not _camera_alarm(m, t, _frame())
+    assert not _camera_alarm(m, t + 0.07)
+
+
+def test_camera_that_never_starts_alarms_after_the_grace_period():
+    from soundvision.monitors import CAMERA_START_GRACE_S
+    m = _monitors(start=100.0)
+    t0 = 104.0
+    assert not _camera_alarm(m, t0)
+    assert not _camera_alarm(m, t0 + CAMERA_START_GRACE_S - 0.1)
+    assert _camera_alarm(m, t0 + CAMERA_START_GRACE_S + 0.1)
+
+
+def test_camera_that_stops_later_alarms_after_one_and_a_half_seconds():
+    m = _monitors(start=100.0)
+    t = 101.0
+    for _ in range(30):
+        m.frame(t)
+        assert not _camera_alarm(m, t, _frame())
+        t += 0.05
+    last = t - 0.05
+    assert not _camera_alarm(m, last + 1.4)
+    assert _camera_alarm(m, last + 1.6)
+
+
+def test_the_live_loop_says_nothing_about_the_camera_on_a_slow_start():
+    """Pipeline level: an IMU-less pipeline, first frames after 3 s of None."""
+    from soundvision.audio.system import RecordingAudio
+    from soundvision.detector import NullDetector
+    from soundvision.geometry import CameraModel
+    from soundvision.pipeline import Pipeline
+    from soundvision.sensors.imu import PoseSource
+    cfg = load_config(None, {"system": {"log_alerts": False}})
+    cam = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
+    audio = RecordingAudio()
+    pipe = Pipeline(cfg, cam, NullDetector(), audio, PoseSource(cfg.mount, None), 0.0, read_hw=False)
+    import numpy as np
+    frame = np.full((cfg.camera.height, cfg.camera.width, 3), 120, np.uint8)
+    t = 6.0                                       # 6 s of start-up before the loop
+    for _ in range(3):
+        pipe.step(None, t)
+        t += 1.0
+    for _ in range(20):
+        pipe.step(frame, t)
+        t += 0.07
+    assert not any("camera" in text for text in audio.texts())
