@@ -7,6 +7,7 @@ C++ rewrite could make SoundVision faster:
     python tools/time_pipeline.py                         3 minutes on the camera
     python tools/time_pipeline.py --depth hailo           ... with the depth model
     python tools/time_pipeline.py --video walk.mp4        the same footage every run
+    python tools/time_pipeline.py --video walk.mp4 --video-fps 19.4   ... at the Pi's camera pace
     python tools/time_pipeline.py --compare A.csv B.csv   two runs side by side
     python tools/time_pipeline.py --laptop --seconds 20   no Pi (webcam, fake sensors)
 
@@ -162,8 +163,10 @@ def _ms(x: float) -> str:
 
 
 def summary_markdown(rows: List[Dict[str, float]], info: Dict[str, object],
-                     camera_fps: Optional[float] = 30.0, video_note: Optional[float] = None) -> str:
-    """video_note: for a video run, the device camera's fps (said in a note)."""
+                     camera_fps: Optional[float] = 30.0, video_note: Optional[float] = None,
+                     background: Optional[str] = None) -> str:
+    """video_note: for a video run, the device camera's fps (said in a note).
+    background: a line about work done beside the main loop."""
     a = analyse(rows, camera_fps)
     st = a["stats"]
     loop = a["loop_ms"]
@@ -218,6 +221,9 @@ def summary_markdown(rows: List[Dict[str, float]], info: Dict[str, object],
         name = LABELS[s] + (" *" if s in CHIP_STAGES else "")
         out.append(f"| {name} | {_ms(d['mean'])} | {_ms(d['median'])} | {_ms(d['p95'])} | {_ms(d['max'])} | {pct} |")
     out.append("")
+    if background:
+        out.append(background)
+        out.append("")
     out.append("\\* runs on the AI chip. \"Python\" includes OpenCV and numpy calls made from Python: "
                "they are already C code inside, so a C++ rewrite would gain less there than the table "
                "suggests. The verdict is an upper bound.")
@@ -349,16 +355,19 @@ def _throttle_words(value: Optional[int]) -> str:
 class EveryFrameVideo:
     """Hands out every frame of a video file in order, as soon as it is asked
     (no frames dropped, no waiting for the file's own frame rate), and plays
-    the file again from the start at the end."""
+    the file again from the start at the end. With fps, at most that many
+    frames a second, like a camera: a frame asked for early waits its turn."""
 
     finished = False
     error = None
 
-    def __init__(self, path: str, size=None, loop: bool = True):
+    def __init__(self, path: str, size=None, loop: bool = True, fps: Optional[float] = None):
         self.path = path
         self.size = size
         self.loop = loop
+        self.fps = fps
         self.cap = None
+        self._next = None
 
     def start(self) -> "EveryFrameVideo":
         import cv2
@@ -378,6 +387,11 @@ class EveryFrameVideo:
             return None, 0.0
         if self.size and (frame.shape[1], frame.shape[0]) != tuple(self.size):
             frame = cv2.resize(frame, tuple(self.size))
+        if self.fps:
+            now = time.monotonic()
+            if self._next is not None and now < self._next:
+                time.sleep(self._next - now)
+            self._next = max(now, self._next or now) + 1.0 / self.fps
         return frame, time.monotonic()
 
     def stop(self) -> None:
@@ -398,6 +412,7 @@ class StopAfter:
         self.no_frames = False
         self.detector = self.depth_model = "?"
         self.problems: List[str] = []
+        self.background_ms: List[float] = []
 
     def on_start(self, live) -> None:
         self.detector = type(live.detector).__name__ if live.detector is not None else "none"
@@ -416,7 +431,20 @@ class StopAfter:
             self.done = True
 
     def on_stop(self, live) -> None:
-        pass
+        # the steps/zebra check runs beside the main loop: its own times
+        patterns = getattr(getattr(live, "pipe", None), "patterns", None)
+        self.background_ms = list(getattr(patterns, "check_ms", []))
+
+
+def background_line(check_ms: Sequence[float]) -> Optional[str]:
+    if not check_ms:
+        return None
+    a = sorted(check_ms)
+    p95 = a[min(len(a) - 1, int(round(0.95 * (len(a) - 1))))]
+    return (f"Steps and zebra check, beside the main loop: {len(a)} checks, "
+            f"{sum(a) / len(a):.1f} ms on average, {p95:.1f} ms in 95%, {a[-1]:.1f} ms at worst. "
+            "It is not part of the step time above (\"Ground patterns\" there is only the hand-over); "
+            "it slows the main loop only where it competes for the CPU.")
 
 
 # ---------------------------------------------------------------------------
@@ -465,7 +493,8 @@ def run(args, audio=None, detector=None) -> Path:
     info: Dict[str, object] = run_details()
     sink = CsvRows(folder / "frames.csv")
     stopper = StopAfter(args.seconds, sink)
-    camera = EveryFrameVideo(args.video, (cfg.camera.width, cfg.camera.height)) if args.video else None
+    camera = (EveryFrameVideo(args.video, (cfg.camera.width, cfg.camera.height), fps=args.video_fps)
+              if args.video else None)
     print(f"Timing the pipeline for {args.seconds:g} s after {WARMUP_FRAMES} warm-up frames "
           f"(depth {cfg.depth.mode}, {'video ' + args.video if args.video else 'camera'}"
           f"{', laptop' if args.laptop else ''}) ...", flush=True)
@@ -491,7 +520,9 @@ def run(args, audio=None, detector=None) -> Path:
                     f"{cfg.detector.hef_path if cfg.detector.backend == 'hailo' else cfg.detector.ultralytics_model})",
         "depth_model": stopper.depth_model + (f" ({cfg.depth.hef_path})" if cfg.depth.mode == "hailo" else ""),
         "start_up_problems": "; ".join(stopper.problems) or "none",
-        "frames_from": f"video {args.video} (every frame, in order, looped)" if args.video else f"camera {cfg.camera.source} at {cfg.camera.fps} fps",
+        "frames_from": (f"video {args.video} (every frame, in order, looped"
+                        f"{f', at most {args.video_fps:g} fps' if args.video_fps else ''})")
+                       if args.video else f"camera {cfg.camera.source} at {cfg.camera.fps} fps",
         "frame_size": f"{cfg.camera.width} x {cfg.camera.height}",
         "light_zoom": cfg.modules.light_zoom,
         "config": f"{args.config} with overrides {json.dumps(overrides)}; everything in config_used.json",
@@ -499,8 +530,10 @@ def run(args, audio=None, detector=None) -> Path:
         "command": "python tools/time_pipeline.py " + " ".join(sys.argv[1:]) if sys.argv[0].endswith("time_pipeline.py") else "(from a test)",
         "exit_code": code,
     })
-    text = summary_markdown(sink.rows, info, camera_fps=None if args.video else cfg.camera.fps,
-                            video_note=cfg.camera.fps if args.video else None)
+    text = summary_markdown(sink.rows, info,
+                            camera_fps=(args.video_fps if args.video else cfg.camera.fps),
+                            video_note=cfg.camera.fps if args.video and not args.video_fps else None,
+                            background=background_line(stopper.background_ms))
     (folder / "summary.md").write_text(text)
     print(text)
     print(f"\nSaved {folder / 'frames.csv'} and {folder / 'summary.md'}")
@@ -511,6 +544,8 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seconds", type=float, default=180.0, help="how long to measure, after warm-up (default 180)")
     ap.add_argument("--video", help="process every frame of this video instead of the camera")
+    ap.add_argument("--video-fps", type=float, help="with --video: at most this many frames a second, "
+                    "like the camera (e.g. the fps measured on the Pi)")
     ap.add_argument("--depth", choices=["geometry", "hailo"], help="distance mode (default: from the config)")
     ap.add_argument("--laptop", action="store_true", help="no Pi: webcam (or --video), fake sensors")
     ap.add_argument("--light-zoom", action="store_true", help="also time the traffic-light zoom")

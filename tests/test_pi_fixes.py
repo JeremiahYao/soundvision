@@ -413,3 +413,181 @@ def test_a_card_linux_lists_but_portaudio_cannot_open_yet_is_tried_again():
     sd.plug("USB Audio Device: - (hw:1,0)")
     assert _wait(lambda: audio._on_named)
     audio.stop()
+
+
+# ---------------------------------------------------------------------------
+# Item 6: the steps/zebra check beside the main loop
+
+
+def _ground_frames(n_scenes=3):
+    """Frames walking toward real-looking stairs, flat paving and a zebra (simscenes)."""
+    import math
+    import numpy as np
+    from soundvision.geometry import CameraModel, GroundModel
+    from soundvision.simscenes import GroundRenderer, flat_cases, stair_cases
+    from soundvision.types import Pose
+    cfg = load_config(None)
+    cam = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
+    out = []
+    for sc in stair_cases(n_scenes) + flat_cases(n_scenes):
+        rend = GroundRenderer(cam, 1.30)
+        rng = np.random.default_rng(sc.seed)
+        travelled, t = 0.0, 0.0
+        while sc.start - travelled > 0.8:
+            p = math.radians(10.0) + math.radians(1.5) * math.sin(11.3 * t)
+            img = rend.render(sc, Pose(p, 0.0, True, t), travelled, rng)
+            g = GroundModel(cam, 1.30)
+            g.set_pose(Pose(p, 0.0, True, t))
+            out.append((img, g, t))
+            travelled += 0.08
+            t += 1 / 15
+    return cfg, out
+
+
+def test_background_ground_check_gives_the_same_events_one_frame_later():
+    from soundvision.modules.ground_patterns import BackgroundGroundPatterns, GroundPatternModule
+    cfg, frames = _ground_frames()
+    sync = GroundPatternModule(cfg.modules, cfg.corridor)
+    bg = BackgroundGroundPatterns(GroundPatternModule(cfg.modules, cfg.corridor))
+    want, got = [], []
+    for i, (img, g, t) in enumerate(frames):
+        want += [(i, e.key, tuple(e.fragments)) for e in sync.update(img, g, [], t)]
+        got += [(i - 1, e.key, tuple(e.fragments)) for e in bg.update(img, g, [], t)]
+        assert bg.wait_idle()
+    got += [(len(frames) - 1, e.key, tuple(e.fragments)) for e in bg.update(frames[0][0], frames[0][1], [], 0)]
+    bg.close()
+    assert {k for _, k, _ in want} >= {"steps"}          # the frames do contain steps
+    assert got == want
+
+
+def test_background_ground_check_never_makes_the_step_wait():
+    import time
+    import numpy as np
+    from soundvision.modules.ground_patterns import BackgroundGroundPatterns, GroundPatternModule
+    from soundvision.types import ModuleEvent, Priority
+    cfg, frames = _ground_frames(1)
+    checked = []
+
+    class Slow(GroundPatternModule):
+        def check(self, gray, ground, mask_boxes, now):
+            time.sleep(0.25)
+            checked.append(now)
+            return [ModuleEvent("steps", ["steps", "ahead"], Priority.INFO)]
+    bg = BackgroundGroundPatterns(Slow(cfg.modules, cfg.corridor))
+    img, g, _ = frames[0]
+    worst = 0.0
+    for i in range(12):
+        t0 = time.perf_counter()
+        bg.update(img, g, [(0, 0, 10, 10)], float(i))
+        worst = max(worst, time.perf_counter() - t0)
+        time.sleep(0.02)
+    assert worst < 0.05                                    # the 0.25 s check never blocks
+    assert bg.wait_idle()
+    # the newest frame was checked; frames that came while it was busy were skipped, not queued
+    assert checked[-1] == 9.0 and len(checked) < 4
+    assert np.isfinite(bg.check_ms[-1]) and bg.check_ms[-1] >= 240
+    bg.close()
+
+
+def test_an_error_in_the_background_check_switches_the_feature_off():
+    import numpy as np
+    from soundvision.audio import RecordingAudio
+    from soundvision.detector import NullDetector
+    from soundvision.geometry import CameraModel
+    from soundvision.modules.ground_patterns import BackgroundGroundPatterns
+    from soundvision.pipeline import Pipeline
+    from soundvision.sensors.imu import PoseSource
+    cfg = load_config(None, {"system": {"log_alerts": False}})
+    cam = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
+    pipe = Pipeline(cfg, cam, NullDetector(), RecordingAudio(), PoseSource(cfg.mount, None), 0.0,
+                    read_hw=False, ground_in_background=True)
+    assert isinstance(pipe.patterns, BackgroundGroundPatterns)
+
+    def broken(*a):
+        raise RuntimeError("broken")
+    pipe.patterns.module.check = broken
+    frame = np.full((cfg.camera.height, cfg.camera.width, 3), 120, np.uint8)
+    t = 0.0
+    for _ in range(3):
+        pipe.step(frame, t)
+        t += 0.07
+    pipe.patterns.wait_idle() if pipe.patterns else None
+    for _ in range(2):
+        pipe.step(frame, t)
+        t += 0.07
+    assert pipe.patterns is None and "steps and zebra crossings" in pipe.dropped
+    pipe.close()
+
+
+def test_the_simulator_still_checks_the_ground_inside_step():
+    from soundvision.audio import RecordingAudio
+    from soundvision.detector import NullDetector
+    from soundvision.geometry import CameraModel
+    from soundvision.modules.ground_patterns import GroundPatternModule
+    from soundvision.pipeline import Pipeline
+    from soundvision.sensors.imu import PoseSource
+    cfg = load_config(None, {"system": {"log_alerts": False}})
+    cam = CameraModel(cfg.camera.width, cfg.camera.height, cfg.camera.diag_fov_deg)
+    pipe = Pipeline(cfg, cam, NullDetector(), RecordingAudio(), PoseSource(cfg.mount, None), 0.0,
+                    read_hw=False)
+    assert type(pipe.patterns) is GroundPatternModule
+
+
+def test_the_quicker_steps_decision_matches_the_full_fit():
+    """looks_like_steps skips work that cannot change its answer: check that
+    the answer and distance are those of the full fit, on random and real edges."""
+    import random
+    from soundvision.modules import ground_patterns as gp
+
+    def full(edges, h, signs):
+        fit = gp.fit_stairs(edges, h, signs)
+        if fit is None:
+            return False, None
+        r, d, f0, score, flat, n = fit
+        ok = n >= 3 and score >= 1.5 and score >= flat + 0.3
+        return ok, (f0 if ok else None)
+
+    rng = random.Random(3)
+    cases = []
+    for _ in range(60):
+        n = rng.randint(2, 12)
+        edges = sorted(rng.uniform(0.6, 6.5) for _ in range(n))
+        cases.append((edges, [rng.choice([-1, 1]) for _ in edges], rng.choice([1.2, 1.3, 1.4])))
+    for start, r, d in ((1.5, 0.15, 0.30), (2.0, 0.17, 0.26), (2.5, 0.12, 0.35)):   # stairs
+        edges, signs = [], []
+        for k in range(5):
+            for z, s in ((k * r, 1), ((k + 1) * r, -1)):
+                edges.append((start + k * d) * 1.3 / (1.3 - z))
+                signs.append(s)
+        cases.append((edges, signs, 1.3))
+    cfg, frames = _ground_frames(2)
+    for img, g, _ in frames[::3]:
+        import cv2
+        bev = gp.bird_eye(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), g)
+        if bev is not None:
+            e, s = gp.step_edges_signed(bev, cfg.corridor.half_width_m + 0.2, g.h)
+            cases.append((e, s, g.h))
+    yes = 0
+    for edges, signs, h in cases:
+        got = gp.looks_like_steps(edges, h, signs)
+        assert got == full(edges, h, signs), edges
+        yes += got[0]
+    assert yes >= 3                                       # some of them are steps
+
+
+def test_time_pipeline_can_play_a_video_at_the_camera_pace(tmp_path):
+    import time
+    import time_pipeline as tp
+    from soundvision.fakes import write_sim_video
+    video = write_sim_video(tmp_path / "v.avi", "approach_person", seconds=1.0)
+    cam = tp.EveryFrameVideo(video, fps=20.0).start()
+    t0 = time.monotonic()
+    for _ in range(11):
+        frame, _ = cam.latest()
+        assert frame is not None
+    assert time.monotonic() - t0 == pytest.approx(0.5, abs=0.08)        # 10 gaps of 50 ms
+    cam.stop()
+    line = tp.background_line([20.0, 30.0, 40.0])
+    assert "3 checks" in line and "30.0 ms on average" in line and "40.0 ms at worst" in line
+    assert tp.background_line([]) is None
+    assert tp.parse_args(["--video", "x.avi", "--video-fps", "19.4"]).video_fps == 19.4

@@ -12,6 +12,9 @@ do not look like stair edges ("obstacle masking").
 """
 from __future__ import annotations
 
+import copy
+import threading
+import time
 from collections import deque
 from typing import List, Optional, Sequence, Tuple
 
@@ -275,6 +278,20 @@ def fit_stairs(edges: Sequence[float], camera_height: float, signs: Optional[Seq
     Paving joints and painted lines do not follow that pattern.
     Returns (riser, tread, f0, stair_score, flat_score, edges_explained) or None.
     """
+    return _fit_stairs(edges, camera_height, signs, decide_only=False)
+
+
+def _steps_pass(score: float, flat_score: float, n: int) -> bool:
+    return n >= 3 and score >= STEPS_MIN_SCORE and score >= flat_score + STEPS_MARGIN
+
+
+def _fit_stairs(edges, camera_height: float, signs, decide_only: bool):
+    """fit_stairs. With decide_only, work that cannot change looks_like_steps'
+    answer is skipped (it runs on every ground check, so it matters on the
+    Pi): the flat-lines fit when the staircase fit fails on its own, and the
+    rest of the flat-lines fit once flat lines already explain the edges too
+    well for stairs to win. The answer, and the distance, stay exactly the
+    same; only the flat score returned can then be lower than the full one."""
     if signs is None:
         signs = [0] * len(edges)
     pairs = sorted((x, s) for x, s in zip(edges, signs) if x > 0.5)
@@ -284,21 +301,14 @@ def fit_stairs(edges: Sequence[float], camera_height: float, signs: Optional[Seq
         return None
     h = camera_height
     k = np.arange(_MAX_STEPS)
-    rr, dd, de = np.meshgrid(_R_GRID, _D_GRID, _DELTAS, indexing="ij")
-    rr, dd, de = rr.ravel(), dd.ravel(), de.ravel()
-    # Flat-line spacings in three bands, each with only as many lines as can be in view.
-    flat_sets = []
-    for lo, hi in ((0.10, 0.25), (0.25, 0.60), (0.60, 1.5001)):
-        band = _FLAT_S[(_FLAT_S >= lo) & (_FLAT_S < hi)]
-        fs, fd = np.meshgrid(band, _DELTAS, indexing="ij")
-        n_lines = int(np.ceil((BEV_FORWARD[1] - 0.5) / lo)) + 1
-        flat_sets.append((fs.ravel(), fd.ravel(), np.arange(1, n_lines + 1)))
+    rr, dd, de = _STAIR_GRID
     best = None
-    flat_best = -1e9
+    starts = []
     for start in range(min(2, e.size - 2)):
         f0 = e[start]
         rest, rsg = e[start + 1:], sg[start + 1:]
         far = float(rest.max())
+        starts.append((f0, rest, far))
         # staircase hypotheses: riser k at P0 + k*d, from height k*r to (k+1)*r
         p0 = _pitch_unmap(f0, h, de)[:, None]                    # (H, 1)
         risers = p0 + dd[:, None] * k[None, :]                   # (H, K)
@@ -327,26 +337,50 @@ def fit_stairs(edges: Sequence[float], camera_height: float, signs: Optional[Seq
         i = int(np.argmax(score))
         if best is None or score[i] > best[3]:
             best = (float(rr[i]), float(dd[i]), float(f0), float(score[i]), int(n_expl[i]))
+    r, d, f0, sc, n = best
+    flat_best = -1e9
+    if decide_only and not _steps_pass(sc, flat_best, n):
+        return r, d, f0, sc, flat_best, n
+    for f0_s, rest, far in starts:
         # flat, evenly spaced lines (paving, paint) seen with a tilt error
-        for fs, fd, kf in flat_sets:
-            q0 = _pitch_unmap(f0, h, fd)
+        for fs, fd, kf in _FLAT_SETS:
+            q0 = _pitch_unmap(f0_s, h, fd)
             fx = q0[:, None] + fs[:, None] * kf[None, :]
             fpred = _pitch_map(fx, h, fd[:, None])
             fpred = np.where(fpred <= BEV_FORWARD[1], fpred, np.inf)
-            fscore, _ = _score([(fpred, rest, None)], f0, far, h)
+            fscore, _ = _score([(fpred, rest, None)], f0_s, far, h)
             flat_best = max(flat_best, float(fscore.max()))
-    r, d, f0, sc, n = best
+            if decide_only and not _steps_pass(sc, flat_best, n):
+                return r, d, f0, sc, flat_best, n
     return r, d, f0, sc, flat_best, n
+
+
+def _flat_sets():
+    """Flat-line spacings in three bands, each with only as many lines as can be in view."""
+    out = []
+    for lo, hi in ((0.10, 0.25), (0.25, 0.60), (0.60, 1.5001)):
+        band = _FLAT_S[(_FLAT_S >= lo) & (_FLAT_S < hi)]
+        fs, fd = np.meshgrid(band, _DELTAS, indexing="ij")
+        n_lines = int(np.ceil((BEV_FORWARD[1] - 0.5) / lo)) + 1
+        out.append((fs.ravel(), fd.ravel(), np.arange(1, n_lines + 1)))
+    return out
+
+
+# The hypothesis grids are the same for every check: built once.
+_STAIR_GRID = tuple(a.ravel() for a in np.meshgrid(_R_GRID, _D_GRID, _DELTAS, indexing="ij"))
+_FLAT_SETS = _flat_sets()
+STEPS_MIN_SCORE = 1.5
+STEPS_MARGIN = 0.3
 
 
 def looks_like_steps(edges: Sequence[float], camera_height: float = 1.3,
                      signs: Optional[Sequence[int]] = None) -> Tuple[bool, Optional[float]]:
     """Steps going up: the edges fit a staircase clearly better than flat lines."""
-    fit = fit_stairs(edges, camera_height, signs)
+    fit = _fit_stairs(edges, camera_height, signs, decide_only=True)
     if fit is None:
         return False, None
     r, d, f0, score, flat_score, n = fit
-    ok = n >= 3 and score >= 1.5 and score >= flat_score + 0.3
+    ok = _steps_pass(score, flat_score, n)
     return ok, (f0 if ok else None)
 
 
@@ -391,10 +425,18 @@ class GroundPatternModule:
                now: float) -> List[ModuleEvent]:
         import cv2
 
-        self._count += 1
-        if (self._count - 1) % max(1, self.cfg.ground_check_every) != 0:
+        if not self.due():
             return []
-        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+        return self.check(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY), ground, mask_boxes, now)
+
+    def due(self) -> bool:
+        """Count a frame; True on every ground_check_every-th one."""
+        self._count += 1
+        return (self._count - 1) % max(1, self.cfg.ground_check_every) == 0
+
+    def check(self, gray: np.ndarray, ground: GroundModel, mask_boxes: Sequence,
+              now: float) -> List[ModuleEvent]:
+        """One check of a grey frame (the slow part)."""
         bev = bird_eye(gray, ground, mask_boxes)
         events: List[ModuleEvent] = []
         if bev is None:
@@ -419,3 +461,86 @@ class GroundPatternModule:
             elif not any(self.steps.hist):
                 self.steps_on = False
         return events
+
+
+class BackgroundGroundPatterns:
+    """GroundPatternModule on its own thread, so the obstacle warnings never
+    wait for it (on the Pi 5 one check takes about 90 ms).
+
+    update() has the same signature and returns at once: on a check frame it
+    hands the newest frame to the thread (a frame still waiting is replaced, so
+    the check always runs on the latest one), and it returns the events of
+    checks that finished since the last call, normally one frame later. Almost
+    all the work is in numpy and OpenCV calls, which let the main loop run
+    alongside. An error in the thread is raised by the next update(), so the
+    pipeline switches the feature off as before."""
+
+    def __init__(self, module: GroundPatternModule):
+        self.module = module
+        self.check_ms: deque = deque(maxlen=5000)     # how long each check took (timing tool)
+        self._lock = threading.Lock()
+        self._wake = threading.Condition(self._lock)
+        self._job = None
+        self._busy = False
+        self._events: List[ModuleEvent] = []
+        self._error: Optional[BaseException] = None
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, name="ground-patterns", daemon=True)
+        self._thread.start()
+
+    def update(self, frame_bgr: np.ndarray, ground: GroundModel, mask_boxes: Sequence,
+               now: float) -> List[ModuleEvent]:
+        import cv2
+
+        job = None
+        if self.module.due():
+            # a grey copy of the frame and a snapshot of the tilt: both change on the next frame
+            job = (cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY), copy.copy(ground),
+                   [tuple(b) for b in mask_boxes], now)
+        with self._lock:
+            if self._error is not None:
+                raise self._error
+            out, self._events = self._events, []
+            if job is not None:
+                self._job = job
+                self._wake.notify()
+        return out
+
+    def wait_idle(self, timeout: float = 5.0) -> bool:
+        """Wait until no check is running or waiting (tests)."""
+        end = time.monotonic() + timeout
+        with self._lock:
+            while (self._busy or self._job is not None) and self._error is None:
+                left = end - time.monotonic()
+                if left <= 0:
+                    return False
+                self._wake.wait(min(left, 0.05))
+        return True
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._job = None
+            self._wake.notify_all()
+
+    def _run(self) -> None:
+        while True:
+            with self._lock:
+                while self._job is None and not self._closed:
+                    self._wake.wait()
+                if self._closed:
+                    return
+                job, self._job, self._busy = self._job, None, True
+            t0 = time.perf_counter()
+            try:
+                events = self.module.check(*job)
+            except BaseException as exc:            # reported by the next update()
+                with self._lock:
+                    self._error, self._busy = exc, False
+                    self._wake.notify_all()
+                return
+            with self._lock:
+                self.check_ms.append((time.perf_counter() - t0) * 1000.0)
+                self._events.extend(events)
+                self._busy = False
+                self._wake.notify_all()

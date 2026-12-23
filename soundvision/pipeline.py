@@ -21,7 +21,7 @@ from .config import Config
 from .depth import DepthPipeline, DepthResult
 from .detector import Detector
 from .geometry import CameraModel, GroundModel
-from .modules.ground_patterns import GroundPatternModule
+from .modules.ground_patterns import BackgroundGroundPatterns, GroundPatternModule
 from .modules.traffic_light import TrafficLightModule
 from .monitors import Monitors
 from .perception import SceneBuilder
@@ -100,7 +100,7 @@ class Pipeline:
                  audio, pose_source: PoseSource, start_time: float,
                  depth: Optional[DepthPipeline] = None, ultrasonic: Optional[Ultrasonic] = None,
                  radar: Optional[Radar] = None, buttons: Optional[ButtonEvents] = None,
-                 read_hw: bool = True):
+                 read_hw: bool = True, ground_in_background: bool = False):
         self.cfg = cfg
         self.camera = camera
         self.ground = GroundModel(camera, cfg.mount.camera_height_m)
@@ -116,6 +116,10 @@ class Pipeline:
         self.lights = TrafficLightModule(cfg.modules) if cfg.modules.traffic_light else None
         self.patterns = (GroundPatternModule(cfg.modules, cfg.corridor)
                          if (cfg.modules.zebra or cfg.modules.steps) else None)
+        if self.patterns is not None and ground_in_background:
+            # On the device the steps/zebra check runs beside the main loop. The
+            # simulator and the tests run it inside step(), frame by frame.
+            self.patterns = BackgroundGroundPatterns(self.patterns)
         self.monitors = Monitors(cfg.monitors, cfg.mount, start_time, read_hw=read_hw)
         self.engine = AlertEngine(cfg)
         self.frame_no = 0
@@ -252,7 +256,7 @@ class Pipeline:
                 self.lights = None
                 self.dropped.append("traffic lights")
             if self.patterns is not None:
-                self.patterns = None
+                self._close_patterns()
                 self.dropped.append("steps and zebra crossings")
             if self.depth is not None:
                 try:
@@ -272,8 +276,14 @@ class Pipeline:
         if name == "traffic lights":
             self.lights = None
         elif name == "steps and zebra crossings":
-            self.patterns = None
+            self._close_patterns()
         self.dropped.append(name)
+
+    def _close_patterns(self) -> None:
+        closer = getattr(self.patterns, "close", None)
+        if closer is not None:
+            closer()
+        self.patterns = None
 
     def _zoom_for_lights(self, frame: np.ndarray) -> List[Detection]:
         try:
@@ -295,5 +305,7 @@ class Pipeline:
         self._alert_log.flush()
 
     def close(self) -> None:
+        if self.patterns is not None:
+            self._close_patterns()
         if self._alert_log is not None:
             self._alert_log.close()
