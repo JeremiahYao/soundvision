@@ -31,8 +31,24 @@ fi
 echo "== I2C (tilt sensor) and two UARTs (ultrasonic, radar)"
 add_line() { grep -qxF "$1" "$CONFIG" || echo "$1" | sudo tee -a "$CONFIG" >/dev/null; }
 add_line "dtparam=i2c_arm=on"
-add_line "dtparam=uart0=on"
-add_line "dtoverlay=uart2-pi5"
+add_line "dtparam=uart0=on"            # /dev/ttyAMA0 on GPIO 14/15 (ultrasonic)
+add_line "dtoverlay=uart2-pi5"         # /dev/ttyAMA2 on GPIO 4/5 (radar)
+# /dev/i2c-1 only exists once the i2c-dev module is loaded: load it at every
+# boot, and now.
+echo "i2c-dev" | sudo tee /etc/modules-load.d/i2c-dev.conf >/dev/null
+sudo modprobe i2c-dev || echo "  i2c-dev loads after the reboot"
+# No serial console (login prompt or boot messages) on the sensors' pins. On
+# the Pi 5 the console belongs on the debug connector (ttyAMA10), not on
+# uart0 (GPIO 14/15) or uart2 (GPIO 4/5).
+sudo sed -i '/^dtparam=uart0_console/d' "$CONFIG"
+CMDLINE=/boot/firmware/cmdline.txt
+if [ -f "$CMDLINE" ] && grep -qE 'console=ttyAMA[02]([, ]|$)' "$CMDLINE"; then
+  sudo sed -i -E 's/ ?console=ttyAMA[02](,[0-9]+)?//g' "$CMDLINE"
+  echo "  removed a serial console on the sensors' UART from $CMDLINE"
+fi
+for tty in ttyAMA0 ttyAMA2; do
+  sudo systemctl disable --now "serial-getty@$tty.service" >/dev/null 2>&1 || true
+done
 sudo usermod -aG audio,video,gpio,i2c,dialout "$USER_NAME"
 
 echo "== Python environment"
@@ -77,5 +93,6 @@ ls /usr/share/hailo-models/ 2>/dev/null || echo "  /usr/share/hailo-models not f
 
 echo
 echo "Done. Reboot, then test each part with:"
+echo "  $VENV/bin/python tools/check_hardware.py system   (I2C and UART device files)"
 echo "  $VENV/bin/python tools/check_hardware.py all"
 echo "SoundVision starts by itself at boot. Logs: journalctl -u soundvision -f"

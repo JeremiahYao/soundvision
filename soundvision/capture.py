@@ -7,6 +7,7 @@ drop stale ones").
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from typing import Callable, Optional, Tuple
@@ -133,12 +134,33 @@ class LatestFrameCamera:
             pass
 
 
+# libcamera (the C++ library under Picamera2) writes INFO and WARN lines to
+# the terminal for every camera start. LIBCAMERA_LOG_LEVELS, read when libcamera
+# starts, keeps only errors, unless --verbose (or the variable is set already).
+_libcamera_verbose = False
+
+
+def set_libcamera_verbose(verbose: bool) -> None:
+    """--verbose: let libcamera's INFO/WARN lines through. Call before the camera starts."""
+    global _libcamera_verbose
+    _libcamera_verbose = bool(verbose)
+    quiet_libcamera()
+
+
+def quiet_libcamera(env=None) -> None:
+    """Keep only libcamera's errors. Must run before picamera2 is imported."""
+    env = os.environ if env is None else env
+    if not _libcamera_verbose:
+        env.setdefault("LIBCAMERA_LOG_LEVELS", "*:ERROR")
+
+
 class PiCamera(LatestFrameCamera):
     """Ribbon-cable camera through Picamera2 (libcamera)."""
 
     name = "picamera"
 
     def _open(self) -> None:
+        quiet_libcamera()                 # before the import: libcamera reads it as it starts
         from picamera2 import Picamera2  # installed with: sudo apt install python3-picamera2
 
         self.cam = Picamera2()

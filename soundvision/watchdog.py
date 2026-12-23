@@ -3,6 +3,8 @@
 With WatchdogSec= in the service file, systemd restarts SoundVision if the
 main loop freezes for that long. If the program crashes, Restart=always
 brings it back, and on the next start the user hears "SoundVision restarted".
+A clean stop (systemctl stop, Ctrl+C) and a run started by hand say
+"SoundVision ready" (see restart_words).
 """
 from __future__ import annotations
 
@@ -48,6 +50,23 @@ class Watchdog:
     def stopping(self) -> None:
         if self.enabled:
             sd_notify("STOPPING=1")
+
+
+def started_by_systemd(env=None) -> bool:
+    """True when systemd started us as the service (Type=notify gives the
+    service NOTIFY_SOCKET; a program started by hand in a shell has none)."""
+    env = os.environ if env is None else env
+    return bool(env.get("NOTIFY_SOCKET"))
+
+
+def restart_words(previous_run_crashed: bool, env=None) -> list:
+    """What to say at start-up. "restarted" only when the service is started
+    again after the last run did not end cleanly (a crash, or the watchdog
+    killing a frozen loop). A run started by hand is never an automatic
+    restart, whatever happened before."""
+    if previous_run_crashed and started_by_systemd(env):
+        return ["soundvision restarted"]
+    return ["soundvision ready"]
 
 
 class CrashMarker:

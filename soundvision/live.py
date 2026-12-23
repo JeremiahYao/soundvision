@@ -43,6 +43,10 @@ class Live:
         self.ultra = (self._try("ultrasonic", lambda: Ultrasonic(cfg.ultrasonic).start())
                       if cfg.ultrasonic.enabled else None)
         self.radar = self._try("radar", lambda: Radar(cfg.radar).start()) if cfg.radar.enabled else None
+        if cfg.imu.enabled and self.imu is None and not fake_sensors:
+            # distances come from the tilt: without the sensor they use the
+            # configured mount angle and may be off
+            self.problems.append("tilt sensor not working")
         if fake_sensors:
             from .fakes import FakeImu, FakeRadarStream, FakeUltrasonicStream
             if self.imu is None:
@@ -79,7 +83,7 @@ class Live:
         self.pose_source = PoseSource(cfg.mount, self.imu)
         self.pipe = Pipeline(cfg, self.camera_model, self.detector, self.audio, self.pose_source,
                              self.start, depth=self.depth, ultrasonic=self.ultra, radar=self.radar,
-                             buttons=self.events)
+                             buttons=self.events, ground_in_background=True)
 
     def _try(self, name: str, factory):
         try:

@@ -53,7 +53,7 @@ Each camera frame goes through:
 | Priority | When | Sound | Example |
 |---|---|---|---|
 | Urgent | Collision likely within ~1.5 s | Sharp triple tone, then "stop"; interrupts everything | Bicycle closing fast |
-| Warning | Obstacle in the walking corridor within 3 m | Beeps that speed up as it gets closer, panned to its side, plus a short phrase. The phrase repeats when the distance band gets closer | "Person ahead left, near, space on right" |
+| Warning | Obstacle in the walking corridor within 3 m | Beeps that speed up as it gets closer, panned to its side, plus a short phrase. The phrase is said again for the same object when it comes into a closer distance band, or after 6 s; not just because it moved from "ahead left" to "ahead" | "Person ahead left, near, space on right" |
 | Warning | Something closing fast from behind (radar) | Low falling tone | "Approaching from behind" |
 | System | Device status | Two falling notes, then speech | "View blocked", "Battery 15 percent", "Adjust device" |
 | Info | Useful context | Calm speech | "Traffic light appears red", "Steps near", "Path clear" |
@@ -61,6 +61,23 @@ Each camera frame goes through:
 Distances are spoken as bands (very close < 1 m, near < 2 m, far) because
 single-camera distances are approximate. Set `alerts.distance_style: metres`
 to hear "about 2 metres" instead.
+
+**Fewer repeats.** A tracked object keeps its side word until it is 0.10 m
+past the left/ahead/right border (`alerts.side_hysteresis_m`), so something
+on the border doesn't flip between "ahead left" and "ahead". A second "stop"
+for the same object within 6 s needs it to be 0.15 m closer than at the last
+one (`alerts.urgent_repeat_s`, `alerts.urgent_closer_m`). A new object, or
+one that came closer, still gets "stop" at once.
+
+**At start-up** it says "soundvision ready", or "soundvision restarted" only
+when the service was started again after a crash or a freeze (not after
+`sudo systemctl stop`, Ctrl+C or a run started by hand). A part that isn't
+working is said once: "tilt sensor not working" (distances then use the
+configured mount angle and may be off), "object detection not available".
+"Camera not working" comes only if no picture arrives within 10 s of start,
+or pictures stop for 1.5 s later. If the USB sound card isn't plugged in,
+alerts are printed and it is looked for every 5 s; plugged in, it is used at
+once and says "audio ready".
 
 **"Path clear"** is only said after a warning, once the corridor has been
 empty for 3 s, and only when a sensor that can see unknown objects vouches for
@@ -141,12 +158,19 @@ From the Raspberry Pi documentation ("Power supplies", "get_throttled"):
    ```
    This installs the Hailo software, camera, GPIO and audio packages, and
    enables I2C plus two UARTs (`dtparam=uart0=on` on GPIO 14/15 and
-   `dtoverlay=uart2-pi5` on GPIO 4/5). It also creates a Python environment,
-   downloads the Piper voice and sets SoundVision to start at boot.
+   `dtoverlay=uart2-pi5` on GPIO 4/5). It loads the `i2c-dev` module at every
+   boot (`/etc/modules-load.d/i2c-dev.conf`): without it `/dev/i2c-1` doesn't
+   exist and the tilt sensor can't be found. It also makes sure no serial
+   console uses the sensors' pins. Then it creates a Python environment,
+   downloads the Piper voice and sets SoundVision to start at boot. The
+   installer is safe to run again: after `git pull`, run it again and reboot.
 3. Check every part:
    ```bash
    ~/soundvision-venv/bin/python tools/check_hardware.py all
    ```
+   `system` also checks that `/dev/i2c-1` (tilt sensor), `/dev/ttyAMA0`
+   (ultrasonic) and `/dev/ttyAMA2` (radar) exist, with the command that fixes
+   any that are missing.
    The individual checks are `system`, `camera`, `hailo`, `imu`, `ultrasonic`,
    `radar`, `buttons` and `audio`, plus `distance` (floor lines at 1-5 m),
    `soak 15` (15 minutes on the power bank), `lights 30` (traffic light zoom
@@ -282,13 +306,19 @@ python tools/time_pipeline.py --compare logs/timing/<run A>/frames.csv logs/timi
 ```
 
 Add `--light-zoom` to time the traffic-light zoom as well (off in the default
-settings). `--seconds 60` makes a shorter run. On a laptop, `--laptop` (and
+settings). `--seconds 60` makes a shorter run. `--video-fps 19.4` plays a
+video no faster than that, like the camera (use the fps measured on the Pi),
+so the steps/zebra check and the alerts happen at the real pace. libcamera's
+INFO and WARN lines are hidden in the app and the tools; `--verbose` shows
+them. On a laptop, `--laptop` (and
 `--laptop --video FILE`) runs the tool without any Pi parts, which is only good
 for trying it out: the numbers mean nothing for the Pi.
 
 Each run makes a folder in `logs/timing/` with `frames.csv` (one row per
 frame, times in milliseconds; the first 30 frames are left out as warm-up),
-`summary.md` and `config_used.json`. **How to read `summary.md`:**
+`alerts.csv` (every spoken alert after the warm-up: time, priority, type, the
+object's track and the words), `summary.md` and `config_used.json`.
+**How to read `summary.md`:**
 
 * **The first line is the answer:** "Python code takes X% of each frame. Even
   an infinitely fast C++ rewrite could save at most Y ms per frame (from A fps
@@ -304,6 +334,19 @@ frame, times in milliseconds; the first 30 frames are left out as warm-up),
   slower than this) and worst time of each step, and its share of the frame.
   Stages marked * run on the AI chip; "prep" and "after-processing" around
   them are Python. The biggest Python lines are where a rewrite would help.
+  On the device the steps and zebra check runs beside the main loop, so
+  "Ground patterns" is only the hand-over (about 0.1 ms); the line under the
+  table gives the check's own time ("Steps and zebra check, beside the main
+  loop: N checks, X ms on average ..."). If N is much less than a third of the
+  frames, the check can't keep up and is skipping frames.
+* **"Alerts"** counts what was said: alerts per minute, by priority (URGENT,
+  WARNING, SYSTEM, INFO) and in a table by type ("stop", "obstacle warning",
+  "system: camera", "steps", ...). **Repeats** are alerts about a tracked
+  object that came within 10 s of an earlier one about the same object. A
+  person standing still in the path is said every 6 s, so it shows up as
+  repeats too; many repeats with the object not getting closer means it's too
+  noisy. Look in `alerts.csv` for what was said and when. On a desk (not worn,
+  no tilt sensor) the distances are off, so expect more than when worn.
 * **Photo to sound** is the frame's age when processing starts plus the step
   time, up to handing the sound to the sound card. The camera's exposure
   before that and the sound card and headphone delay after it are **not**
@@ -338,7 +381,7 @@ python -m soundvision --replay recordings/2026-12-16_101500   # a walk recorded 
 python tools/check_hardware.py soak 1 --video walk.mp4        # the Pi checks, with fake sensors
 python tools/check_hardware.py radar 30 --laptop --log radar.csv
 python tools/time_pipeline.py --laptop --video walk.mp4 --seconds 20   # try the timing tool
-python -m pytest                           # 315 tests (the 4 simulator app tests need Tk and a screen)
+python -m pytest                           # 351 tests (the 4 simulator app tests need Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
@@ -488,6 +531,14 @@ tune after user testing:
 
 ## Known limits
 
+* **Very slow frames and an awning just above the head.** At 6.9 fps (the
+  slowest 1% of frames with `--depth hailo` on the first Pi test) the
+  simulator's awning_high scenario (awning edge at 1.75 m) gets no "stop":
+  the pipeline uses only the newest ultrasonic reading each frame, and at
+  145 ms a frame only one reading lands between the echo standing out from
+  the ground and the beam passing under the awning, which is too few to
+  measure its closing speed. At 9 fps and above it passes. See
+  docs/pi_test_fixes_progress.md, item 8.
 * **Ultrasonic aim.** The casing aims the ultrasonic sensor 5 deg above the
   camera (11 deg below horizontal), and `ultrasonic.mount_pitch_deg: -5` tells
   the software so. That is the highest aim at which, in the simulator, door

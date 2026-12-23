@@ -35,13 +35,18 @@ python tools/check_hardware.py system
 
 Good:
 * `300+` MB free before SoundVision starts, zram `on`, 4+ GB free on the SD card.
+* `OK` for `/dev/i2c-1` (tilt sensor), `/dev/ttyAMA0` (ultrasonic),
+  `/dev/ttyAMA2` (radar) and "no serial console on the sensors' UARTs".
+  A `FAIL` line says how to fix it: usually `bash deploy/install.sh` and
+  `sudo reboot` (the installer now loads the `i2c-dev` module at every boot;
+  before, `/dev/i2c-1` never appeared and the log said "IMU not available").
 * On the **power bank**: `power supply offers ... A`, and `no under-voltage since boot`.
   `USB ports limited to 600 mA` is normal on a power bank and is enough
   (only the USB sound card draws from the USB ports). See README, *Power*.
 
-| Date | Free MB | zram | SD free GB | Supply A | USB limit | Under-voltage | OK? | Notes |
-|---|---|---|---|---|---|---|---|---|
-| | | | | | | | | |
+| Date | Free MB | zram | SD free GB | Supply A | USB limit | Under-voltage | i2c-1 / ttyAMA0 / ttyAMA2 | OK? | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| | | | | | | | | | |
 
 ## 2. Camera (and which way up)
 
@@ -330,3 +335,40 @@ most important thing to report: turn it into a test with
 | | Linkway middle | hailo | 3 | | | - | |
 | | Doorway | hailo | 3 | | | - | |
 | | Board at forehead | hailo | 3 | | | | |
+
+## 13. Speed and alert count (the timing tool)
+
+Twice, camera pointed at a busy scene (or worn), 3 minutes each:
+
+```bash
+python tools/time_pipeline.py
+python tools/time_pipeline.py --depth hailo
+```
+
+Each prints `summary.md` and saves it, with `frames.csv` and `alerts.csv`,
+in `logs/timing/<date>_<mode>/`. README, *Measuring speed on the Pi*,
+explains every part. What to look at:
+
+* **Frame rate and photo to sound** (top). First test, before these fixes:
+  19.4 fps average, 9.0 in the slowest 1%, photo to sound 106 ms in 95%
+  of frames (normal mode); 14.9 fps / 6.9 / 139 ms with `--depth hailo`.
+  The steps/zebra check (about 90 ms every 3rd frame) now runs beside the
+  main loop, so the slowest frames should be faster.
+* **"Ground patterns"** in the stage table should be about 0.1 ms, and the
+  line under the table gives the background check's own time and count.
+* **"Alerts"**: alerts per minute, by priority and type, and **repeats**
+  (alerts about the same tracked object within 10 s). The first test had
+  about 80 alerts in 3 minutes, including about 25 "stop". On a desk the
+  distances are off (not at chest height, no tilt sensor), so compare runs
+  on the same scene.
+* **Start-up**: no "camera not working" (unless there really is no
+  picture), "soundvision ready" (not "restarted") after `sudo systemctl
+  stop soundvision`, and "tilt sensor not working" once while the GY-521
+  isn't connected. With no USB sound card the alerts are printed and the log
+  says once that it is looked for every 5 s. Plug it in: "audio ready".
+* No libcamera INFO/WARN lines (add `--verbose` to see them).
+
+| Date | Mode | fps avg | fps slowest 1% | Photo to sound p95 ms | Ground patterns ms | Background check ms (n) | Alerts/min | URGENT | Repeats | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|
+| | geometry | | | | | | | | | |
+| | hailo | | | | | | | | | |

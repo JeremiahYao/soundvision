@@ -92,6 +92,13 @@ class _Hold:
         return now - self.since >= self.hold_s
 
 
+# No "camera not working" before the first frame until this long after the
+# main loop started: loading the models and starting the camera takes a few
+# seconds. Once frames have come, a gap of CAMERA_GAP_S is enough.
+CAMERA_START_GRACE_S = 10.0
+CAMERA_GAP_S = 1.5
+
+
 class Monitors:
     def __init__(self, cfg: MonitorConfig, mount: MountConfig, start_time: float,
                  read_hw: bool = True):
@@ -112,10 +119,20 @@ class Monitors:
         self.mem_low_mb: Optional[float] = None     # lowest seen, for the log
         self._battery_warned: set = set()
         self._camera_last_ok = start_time
+        self._first_frame = False
+        self._first_update: Optional[float] = None
 
     def frame(self, now: float) -> None:
         self.frame_times.append(now)
         self._camera_last_ok = now
+        self._first_frame = True
+
+    def camera_ok(self, now: float) -> bool:
+        """False once frames have stopped for CAMERA_GAP_S, or if none has come
+        at all within CAMERA_START_GRACE_S of the first update."""
+        if self._first_frame:
+            return now - self._camera_last_ok < CAMERA_GAP_S
+        return now - self._first_update < CAMERA_START_GRACE_S
 
     def fps(self) -> float:
         if len(self.frame_times) < 2:
@@ -133,9 +150,11 @@ class Monitors:
     def update(self, now: float, frame_bgr: Optional[np.ndarray], pose: Optional[Pose]) -> SystemStatus:
         st = SystemStatus()
         events: List[ModuleEvent] = []
+        if self._first_update is None:
+            self._first_update = now
 
         if frame_bgr is None:
-            st.camera_ok = now - self._camera_last_ok < 1.5
+            st.camera_ok = self.camera_ok(now)
         else:
             brightness, sharpness = image_quality(frame_bgr)
             st.view_blocked = self.blocked.update(brightness < self.cfg.dark_level, now)
