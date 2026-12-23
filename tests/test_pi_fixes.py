@@ -280,3 +280,136 @@ def test_a_crash_is_a_restart_under_systemd_but_not_by_hand(tmp_path, monkeypatc
     audio = RecordingAudio()
     run_live(cfg, max_seconds=0.5, fake_sensors=True, detector=NullDetector(), audio=audio)
     assert any("soundvision ready" in t for t in audio.texts())
+
+
+# ---------------------------------------------------------------------------
+# d) a USB sound card plugged in after start-up
+
+
+class FakeSoundDevice:
+    """Stands in for the sounddevice module. Like PortAudio, it sees a newly
+    plugged card only after _terminate() + _initialize()."""
+
+    def __init__(self, default_works=False):
+        self.plugged = []           # what is physically there
+        self.seen = []              # what PortAudio has scanned
+        self.default_works = default_works
+        self.streams = []
+        self.restarts = 0
+
+    def plug(self, name):
+        self.plugged.append({"name": name, "max_output_channels": 2})
+
+    def query_devices(self, device=None, kind=None):
+        if device is None:
+            return list(self.seen)
+        return self.seen[device]
+
+    def _terminate(self):
+        self.seen = []
+
+    def _initialize(self):
+        self.restarts += 1
+        self.seen = list(self.plugged)
+
+    def OutputStream(self, device=None, **kw):
+        if device is None and not self.default_works:
+            raise RuntimeError("Error querying device -1")
+        fake = self
+
+        class _Stream:
+            def __init__(self):
+                self.device, self.closed = device, False
+
+            def start(self):
+                fake.streams.append(self)
+
+            def stop(self):
+                pass
+
+            def close(self):
+                self.closed = True
+        return _Stream()
+
+
+class _Speech:
+    available = True
+
+    def prewarm(self, phrases):
+        pass
+
+    def get(self, text):
+        import numpy as np
+        return np.zeros(100, np.float32)
+
+    def cached(self, text):
+        return self.get(text)
+
+
+def _audio(sd, cards, recheck_s=0.02):
+    from soundvision.audio.system import AudioSystem
+    cfg = load_config(None).audio
+    return AudioSystem(cfg, speech=_Speech(), sd=sd, card_names=lambda: list(cards), recheck_s=recheck_s)
+
+
+def _wait(cond, timeout=3.0):
+    import time
+    end = time.monotonic() + timeout
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.01)
+    return cond()
+
+
+def test_sound_card_plugged_in_later_is_used_and_says_audio_ready(caplog, capsys):
+    import logging
+    sd, cards = FakeSoundDevice(default_works=False), []
+    audio = _audio(sd, cards)
+    with caplog.at_level(logging.DEBUG, logger="soundvision.audio.system"):
+        audio.start()
+        assert audio.print_text and audio._stream is None          # no output: alerts printed
+        import time
+        time.sleep(0.2)                                             # ten rechecks, card still missing
+        assert sd.restarts == 0                                     # PortAudio left alone meanwhile
+        errors = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(errors) == 2                                     # said once, not every recheck
+        assert "looking for it every" in errors[1].getMessage()
+        cards.append(" 1 [Device         ]: USB-Audio - USB Audio Device")
+        sd.plug("USB Audio Device: - (hw:1,0)")
+        assert _wait(lambda: audio._on_named)
+    assert audio.device_name.startswith("USB Audio Device")
+    assert not audio.print_text
+    assert _wait(lambda: any(i.key == "audio_ready" for i in audio.mixer.queue))
+    assert sd.restarts == 1
+    audio.stop()
+
+
+def test_sound_card_takes_over_from_the_default_output():
+    sd, cards = FakeSoundDevice(default_works=True), []
+    audio = _audio(sd, cards).start()
+    assert audio._stream is not None and audio.device_name == "default device"
+    assert not audio.print_text
+    cards.append(" 1 [Device         ]: USB-Audio - USB Audio Device")
+    sd.plug("USB Audio Device: - (hw:1,0)")
+    assert _wait(lambda: audio._on_named)
+    assert sd.streams[0].closed and not sd.streams[-1].closed
+    assert sd.streams[-1].device == 0
+    audio.stop()
+
+
+def test_sound_card_there_at_start_needs_no_watching():
+    sd, cards = FakeSoundDevice(), [" 1 [Device ]: USB-Audio - USB Audio Device"]
+    sd.plug("USB Audio Device: - (hw:1,0)")
+    sd._initialize()
+    audio = _audio(sd, cards).start()
+    assert audio._on_named and audio._watcher is None and not audio.print_text
+    audio.stop()
+
+
+def test_a_card_linux_lists_but_portaudio_cannot_open_yet_is_tried_again():
+    sd, cards = FakeSoundDevice(default_works=True), [" 1 [Device ]: USB-Audio - USB Audio Device"]
+    audio = _audio(sd, cards).start()                    # listed, but PortAudio doesn't have it yet
+    assert _wait(lambda: sd.restarts >= 2)
+    assert audio._stream is not None                     # back on the default meanwhile
+    sd.plug("USB Audio Device: - (hw:1,0)")
+    assert _wait(lambda: audio._on_named)
+    audio.stop()

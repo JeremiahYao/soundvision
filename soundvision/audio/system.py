@@ -25,6 +25,17 @@ from .tts import SpeechCache, common_phrases
 log = logging.getLogger(__name__)
 
 STALE_S = {Priority.URGENT: 1.0, Priority.WARNING: 2.0, Priority.SYSTEM: 10.0, Priority.INFO: 4.0}
+RECHECK_S = 5.0          # how often to look for a sound card that isn't there
+
+
+def alsa_card_names(path: str = "/proc/asound/cards") -> Optional[List[str]]:
+    """The sound cards Linux knows about, read without touching PortAudio
+    (None when not on Linux). Cheap enough to read every few seconds."""
+    try:
+        with open(path) as f:
+            return [line.strip() for line in f if line.strip()]
+    except OSError:
+        return None
 
 
 @dataclass(order=True)
@@ -130,8 +141,17 @@ class AudioSystem:
     """Turns Alerts into sound. Speech is composed off the main loop."""
 
     def __init__(self, cfg: AudioConfig, speech: Optional[SpeechCache] = None,
-                 clock=time.monotonic):
+                 clock=time.monotonic, sd=None, card_names=alsa_card_names,
+                 recheck_s: float = RECHECK_S):
         self.cfg = cfg
+        self._sd = sd                       # the sounddevice module (a fake in tests)
+        self._card_names = card_names
+        self.recheck_s = recheck_s
+        self.device_name: Optional[str] = None      # the output in use, None = none
+        self._on_named = False                      # playing on the card audio.device names
+        self._stream_lock = threading.Lock()
+        self._stopped = threading.Event()
+        self._watcher: Optional[threading.Thread] = None
         self.sr = cfg.sample_rate
         self.clock = clock
         self.tones = make_tones(self.sr)
@@ -141,7 +161,8 @@ class AudioSystem:
         self._jobs: "queue.Queue[Optional[Alert]]" = queue.Queue()
         self._stream = None
         self._worker = threading.Thread(target=self._compose_loop, name="audio-compose", daemon=True)
-        self.print_text = cfg.backend == "print" or not self.speech.available
+        self._print_always = cfg.backend == "print" or not self.speech.available
+        self.print_text = self._print_always
 
     def start(self) -> "AudioSystem":
         self.speech.prewarm(common_phrases())
@@ -152,29 +173,90 @@ class AudioSystem:
             except Exception as exc:
                 log.error("no audio output (%s); alerts will be printed", exc)
                 self.print_text = True
+            if self.cfg.device and not self._on_named:
+                log.warning("sound card %r not found: looking for it every %.0f s; "
+                            "plug it in and it is used at once", self.cfg.device, self.recheck_s)
+                self._watcher = threading.Thread(target=self._watch, name="audio-watch", daemon=True)
+                self._watcher.start()
         return self
 
-    def _open_stream(self) -> None:
-        import sounddevice as sd  # pip install sounddevice (needs libportaudio2)
+    def _sounddevice(self):
+        if self._sd is None:
+            import sounddevice  # pip install sounddevice (needs libportaudio2)
+            self._sd = sounddevice
+        return self._sd
 
-        device = None
-        if self.cfg.device:
-            for i, d in enumerate(sd.query_devices()):
-                if self.cfg.device.lower() in d["name"].lower() and d["max_output_channels"] >= 2:
-                    device = i
-                    break
-            if device is None:
-                log.warning("audio device containing %r not found; using default", self.cfg.device)
+    def _find_named(self, sd) -> Optional[int]:
+        for i, d in enumerate(sd.query_devices()):
+            if self.cfg.device.lower() in d["name"].lower() and d["max_output_channels"] >= 2:
+                return i
+        return None
+
+    def _open_stream(self, named_only: bool = False) -> None:
+        """Open the card audio.device names, else (unless named_only) the default."""
+        sd = self._sounddevice()
+        device = self._find_named(sd) if self.cfg.device else None
+        if device is None and named_only:
+            return
 
         def callback(outdata, frames, time_info, status):
             outdata[:] = self.mixer.render(frames, self.clock())
 
-        self._stream = sd.OutputStream(samplerate=self.sr, channels=2, dtype="float32",
-                                       blocksize=int(self.sr * 0.01), latency="low",
-                                       device=device, callback=callback)
-        self._stream.start()
-        log.info("audio output: %s", sd.query_devices(device, "output")["name"]
-                 if device is not None else "default device")
+        stream = sd.OutputStream(samplerate=self.sr, channels=2, dtype="float32",
+                                 blocksize=int(self.sr * 0.01), latency="low",
+                                 device=device, callback=callback)
+        stream.start()
+        with self._stream_lock:
+            self._stream = stream
+        self._on_named = device is not None and bool(self.cfg.device)
+        self.device_name = (sd.query_devices(device, "output")["name"]
+                            if device is not None else "default device")
+        log.info("audio output: %s", self.device_name)
+
+    def _card_listed(self) -> bool:
+        """Is a card with audio.device in its name plugged in? Read from Linux's
+        card list, so PortAudio is only restarted once there is one. Off Linux,
+        only look while there is no output at all."""
+        names = self._card_names() if self._card_names else None
+        if names is None:
+            return self._stream is None
+        want = self.cfg.device.lower()
+        return any(want in n.lower() for n in names)
+
+    def _watch(self) -> None:
+        """Until the named card is in use: look for it every recheck_s, and
+        switch to it as soon as it is there. PortAudio reads the device list
+        only when it starts, so it is restarted to see a new card."""
+        while not self._stopped.wait(self.recheck_s):
+            if self._on_named:
+                return
+            if not self._card_listed():
+                continue
+            sd = self._sounddevice()
+            try:
+                with self._stream_lock:
+                    old, self._stream = self._stream, None
+                if old is not None:
+                    old.stop()
+                    old.close()
+                getattr(sd, "_terminate", lambda: None)()
+                getattr(sd, "_initialize", lambda: None)()
+                self._open_stream(named_only=True)
+            except Exception as exc:
+                log.debug("sound card not usable yet (%s)", exc)
+            if not self._on_named:
+                if self._stream is None:
+                    try:
+                        self._open_stream()      # not usable yet: back to the default
+                    except Exception:
+                        pass
+                continue
+            if self._on_named:
+                log.info("sound card found: %s", self.device_name)
+                self.print_text = self._print_always
+                self.play(Alert(Priority.SYSTEM, "audio_ready", ["audio ready"], tone="system",
+                                created=self.clock()))
+                return
 
     # -- public API -------------------------------------------------------------
     def play(self, alert: Alert) -> None:
@@ -206,11 +288,14 @@ class AudioSystem:
             time.sleep(0.05)
 
     def stop(self) -> None:
+        self._stopped.set()
         self._jobs.put(None)
-        if self._stream is not None:
+        with self._stream_lock:
+            stream, self._stream = self._stream, None
+        if stream is not None:
             try:
-                self._stream.stop()
-                self._stream.close()
+                stream.stop()
+                stream.close()
             except Exception:
                 pass
 
