@@ -71,6 +71,15 @@ for the same object within 6 s needs it to be 0.15 m closer than at the last
 one (`alerts.urgent_repeat_s`, `alerts.urgent_closer_m`). A new object, or
 one that came closer, still gets "stop" at once.
 
+**No "stop" from a camera track's first few frames.** The first few distances
+of something far away jump by up to half a metre, and three of them can look
+like 5 m/s: a "stop" for a person standing 7 m ahead. So a camera track's
+closing speed only says "stop" once it is measured over 0.5 s
+(`alerts.camera_stop_min_history_s`), or sooner when the box has been
+growing fast since the track began (a bicycle riding at the user, tracked
+from far away). Anything within 0.8 m still gets "stop" at once, and the
+ultrasonic's "stop" is unchanged.
+
 **At start-up** it says "soundvision ready", or "soundvision restarted" only
 when the service was started again after a crash or a freeze (not after
 `sudo systemctl stop`, Ctrl+C or a run started by hand). A part that isn't
@@ -383,7 +392,7 @@ python -m soundvision --replay recordings/2026-12-16_101500   # a walk recorded 
 python tools/check_hardware.py soak 1 --video walk.mp4        # the Pi checks, with fake sensors
 python tools/check_hardware.py radar 30 --laptop --log radar.csv
 python tools/time_pipeline.py --laptop --video walk.mp4 --seconds 20   # try the timing tool
-python -m pytest                           # 366 tests (the 4 simulator app tests need Tk and a screen)
+python -m pytest                           # 378 tests (the 4 simulator app tests need Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
@@ -521,6 +530,8 @@ Change them in `config.yaml`, not in the code. The ones you are most likely to
 tune after user testing:
 
 * `alerts.urgent_ttc_s` (1.5): how early "stop" comes.
+* `alerts.camera_stop_min_history_s` (0.5): how long a camera track's closing
+  speed must be measured before it may say "stop" (0 turns this off).
 * `alerts.warn_distance_m` (3.0): when the beeps start.
 * `corridor.half_width_m` (0.45): how wide the walking corridor is.
 * `detector.score_threshold` (0.35): lower means fewer misses but more false alarms.

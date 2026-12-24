@@ -360,7 +360,11 @@ explains every part. What to look at:
   (alerts about the same tracked object within 10 s). The first test had
   about 80 alerts in 3 minutes, including about 25 "stop". On a desk the
   distances are off (not at chest height, no tilt sensor), so compare runs
-  on the same scene.
+  on the same scene. In `alerts.csv`, the key of each "stop" says what made
+  it: `urgent:camera:N` (camera track N), `urgent:ultrasonic:...` or
+  `urgent:depth:...`. A camera track's closing speed now says "stop" only
+  once it is measured over 0.5 s (or its box has been growing fast since it
+  appeared), so "stop"s from camera tracks a few frames old should be gone.
 * **Start-up**: no "camera not working" (unless there really is no
   picture), "soundvision ready" (not "restarted") after `sudo systemctl
   stop soundvision`, and "tilt sensor not working" once while the GY-521
