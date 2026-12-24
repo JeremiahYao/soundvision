@@ -264,6 +264,13 @@ class AlertConfig:
     # person walking toward the user doesn't wait until 0.8 m (alerts.py,
     # urgent_distance).
     urgent_blend_from_mps: float = 1.0
+    # A camera track's closing speed may say "stop" (for something beyond
+    # urgent_distance_m) only once it is measured over at least this long, or
+    # when the box has been growing steadily since the track began (closing
+    # in within 2 x urgent_ttc_s). A few frames of a far object's distance
+    # jump by +-0.5 m and can look like 5 m/s (perception.py,
+    # camera_obstacles). 0 turns this off.
+    camera_stop_min_history_s: float = 0.5
     # Warning beeps for corridor obstacles closer than this.
     warn_distance_m: float = 3.0
     quiet_warn_distance_m: float = 1.5

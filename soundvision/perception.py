@@ -90,6 +90,11 @@ class SceneBuilder:
         for tr in tracks:
             if tr.class_id == TRAFFIC_LIGHT_ID or tr.class_id not in SPOKEN_LABELS:
                 continue
+            bx1, by1, bx2, by2 = tr.det.box
+            if by1 <= 3 or by2 >= self.H - 3:
+                tr.sizes.clear()          # cut off at the top or bottom: not its size
+            else:
+                tr.add_size(now, by2 - by1)
             if tr.hits < 2:
                 continue  # ignore one-frame flickers
             pos = self._track_position(tr, depth, depth_pipe)
@@ -117,10 +122,13 @@ class SceneBuilder:
             in_now = abs(lat) - half_w < cc.half_width_m and fwd < cc.max_range_m
             ttc = fwd / closing if closing > 0.1 else float("inf")
             loom = tr.looming_ttc()
+            span = tr.span()
             if loom < ttc:
                 # growing box: trust the looming estimate (no distance needed)
                 ttc = loom
                 closing = max(closing, fwd / loom)
+                span = tr.widths[-1][0] - tr.widths[0][0]
+            confirmed = self._closing_confirmed(tr, span)
             will_cross = False
             if closing > 0.1 and ttc < 4.0:
                 lat_at = lat + lat_speed * ttc
@@ -130,8 +138,26 @@ class SceneBuilder:
                 lateral_m=lat, in_corridor=bool(in_now or will_cross),
                 height_band=self._height_band(tr, fwd), closing_mps=closing, ttc_s=ttc,
                 track_id=tr.id, class_id=tr.class_id, distance_is_max=is_max,
-                clearance_m=0.0 if will_cross else max(0.0, abs(lat) - half_w)))
+                clearance_m=0.0 if will_cross else max(0.0, abs(lat) - half_w),
+                closing_confirmed=confirmed))
         return out
+
+    def _closing_confirmed(self, tr: Track, span: float) -> bool:
+        """May this track's closing speed say "stop"? Only once it is measured
+        over alerts.camera_stop_min_history_s: a new track's first few
+        distances of something far away jump by +-0.5 m and can look like
+        5 m/s (a "stop" for a person standing 7 m ahead). Sooner when the box
+        has been growing steadily since the track began, as fast as something
+        reaching the user within 2 x urgent_ttc_s: a bicycle riding at the
+        user is tracked from far away, before it has a distance, and its box
+        grows fast; a person standing ahead's box hardly grows. The alert
+        engine still says "stop" at once for anything within
+        urgent_distance_m (alerts.py)."""
+        a = self.cfg.alerts
+        need = a.camera_stop_min_history_s
+        if need <= 0.0 or span >= need - 1e-6:
+            return True
+        return tr.size_ttc(need) <= 2.0 * a.urgent_ttc_s
 
     # -- ultrasonic ----------------------------------------------------------
     def ultrasonic_obstacle(self, metres: Optional[float], now: float,
@@ -408,8 +434,11 @@ class SceneBuilder:
             if match is not None:
                 # same object: the ultrasonic distance is the more accurate one
                 match.forward_m = min(match.forward_m, us.forward_m)
-                if match.closing_mps <= 0.1 < us.closing_mps:
+                if match.closing_mps <= 0.1 < us.closing_mps or not match.closing_confirmed:
+                    # (a camera closing speed not yet trusted for "stop" gives
+                    # way to the echo's own: the ultrasonic's stop rules apply)
                     match.closing_mps, match.ttc_s = us.closing_mps, us.ttc_s
+                    match.closing_confirmed = True
             else:
                 obstacles.append(us)
 
