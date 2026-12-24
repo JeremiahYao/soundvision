@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import random
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -139,7 +140,11 @@ class SimWorld:
         self.ground = GroundModel(camera, cfg.mount.camera_height_m)
         self.t = 0.0
         self.travelled = 0.0
-        self.rng = random.Random(seed)
+        self.rng = random.Random(seed)                  # camera detections
+        # The sensors' noise has streams of its own, so how often they read
+        # doesn't change the camera's detections (and the other way round).
+        self._us_rng = random.Random(seed * 7919 + 1)
+        self._radar_rng = random.Random(seed * 7919 + 2)
         self._events = sorted(scenario.events, key=lambda e: e[0])
         self._det_queue: List[List[Detection]] = []
         self._us_next, self._us_value = 0.0, None
@@ -371,6 +376,48 @@ class SimWorld:
             return self._det_queue.pop(0)
         return []
 
+    @contextmanager
+    def _rewound(self, t: float):
+        """The world as it was at time t (a little before self.t, within the last
+        step), for a sensor reading taken between two frames. Everything in the
+        world moves at a steady speed, so going back is exact; the state is put
+        back exactly afterwards. (Scenario events only switch traffic lights,
+        which neither sensor sees.)"""
+        back = self.t - t
+        saved = (self.t, self.travelled, [(o.forward, o.lateral) for o in self.sc.objects],
+                 [r.distance for r in self.sc.rear])
+        try:
+            if back > 0:
+                self.t = t
+                self.travelled -= self.sc.user_speed * back
+                for o in self.sc.objects:
+                    o.forward -= (o.v_forward - self.sc.user_speed) * back
+                    o.lateral -= o.v_lateral * back
+                for r in self.sc.rear:
+                    if t >= r.appear_at:
+                        r.distance += r.closing * back
+            yield
+        finally:
+            self.t, self.travelled = saved[0], saved[1]
+            for o, (f, lat) in zip(self.sc.objects, saved[2]):
+                o.forward, o.lateral = f, lat
+            for r, d in zip(self.sc.rear, saved[3]):
+                r.distance = d
+
+    def ultrasonic_readings(self) -> List[Tuple[float, float]]:
+        """Every A02YYUW reading (time, metres) due since the last call, each
+        taken at its own time (one every ultra_period_s), like the real sensor,
+        which keeps sending at about 10 a second however slowly the frames come."""
+        out = []
+        while self._us_next <= self.t + 1e-9:
+            t = self._us_next
+            self._us_next = t + self.specs.ultra_period_s
+            with self._rewound(t):
+                m = self._measure_ultrasonic()
+            if m is not None:                    # None: the sensor sent nothing
+                out.append((t, m))
+        return out
+
     def ultrasonic(self) -> Optional[float]:
         """A02YYUW reading: nearest thing inside the beam cone (glass included),
         else the echo off the ground, else an out-of-range value. ~10 per second."""
@@ -378,7 +425,13 @@ class SimWorld:
         if self.t < self._us_next and self._us_value is not None:
             return self._us_value
         self._us_next = self.t + self.specs.ultra_period_s
-        self.us_fresh = True
+        m = self._measure_ultrasonic()
+        self.us_fresh = m is not None
+        return self._us_value
+
+    def _measure_ultrasonic(self) -> Optional[float]:
+        """One reading now (also kept as _us_value), or None when the sensor
+        sends nothing (ultra_silent_without_echo and no echo)."""
         # the sensor sits below the camera lens in the casing, and bobs up and
         # down with the chest while walking
         h = self.cfg.mount.camera_height_m - self.cfg.ultrasonic.below_camera_m
@@ -394,8 +447,7 @@ class SimWorld:
             if r is not None and (best is None or r < best):
                 best = r
         if best is None and self.specs.ultra_silent_without_echo:
-            self.us_fresh = False                            # nothing sent
-            return self._us_value
+            return None                                      # nothing sent
         if best is None:
             low_edge = axis + beam
             if low_edge > math.radians(2.0):
@@ -406,7 +458,7 @@ class SimWorld:
             self._us_value = self.specs.ultra_max_m + 1.5   # nothing: out of range
         else:
             acc = 0.01 + 0.003 * best
-            self._us_value = best + self.rng.uniform(-acc, acc)
+            self._us_value = best + self._us_rng.uniform(-acc, acc)
         return self._us_value
 
     @staticmethod
@@ -434,10 +486,24 @@ class SimWorld:
         """LD2450 report: targets within range, +-60 deg sideways and +-35 deg up/down
         of where the pod is aimed (the user's own swinging arms included), with
         noise, up to 3 targets, ~10 per second."""
-        sp = self.specs
         if self.t < self._radar_next:
             return self._radar_value
-        self._radar_next = self.t + sp.radar_period_s
+        self._radar_next = self.t + self.specs.radar_period_s
+        return self._measure_radar()
+
+    def radar_reports(self) -> List[Tuple[float, List[RadarTarget]]]:
+        """Every LD2450 report (time, targets) due since the last call, each at
+        its own time (one every radar_period_s), like the real radar."""
+        out = []
+        while self._radar_next <= self.t + 1e-9:
+            t = self._radar_next
+            self._radar_next = t + self.specs.radar_period_s
+            with self._rewound(t):
+                out.append((t, self._measure_radar()))
+        return out
+
+    def _measure_radar(self) -> List[RadarTarget]:
+        sp = self.specs
         out = []
         for d, lat, bottom, top in self._rear_things():
             if d > sp.radar_range_m or d < 0.1:
@@ -446,7 +512,7 @@ class SimWorld:
                 continue
             if not self._in_radar_vfov(d, bottom, top):
                 continue
-            d = d + self.rng.gauss(0.0, sp.radar_noise_m)
+            d = d + self._radar_rng.gauss(0.0, sp.radar_noise_m)
             # sensor faces backward: its +x is the user's left
             out.append(RadarTarget(x_mm=int(-lat * 1000), y_mm=int(d * 1000),
                                    speed_cms=0, resolution_mm=360))

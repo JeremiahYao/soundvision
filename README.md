@@ -40,7 +40,9 @@ Each camera frame goes through:
 5. **Walking corridor**: is it in the user's path, or crossing into it?
    In `hailo` depth mode this also catches things YOLO doesn't know (poles,
    barriers, signboards, branches).
-6. **Ultrasonic** straight ahead, merged with the camera (glass doors).
+6. **Ultrasonic** straight ahead, merged with the camera (glass doors). The
+   sensor sends about 10 readings a second; every reading since the last
+   frame is used, each at its own time, so at a slow frame rate none is lost.
 7. **Time to collision** = distance ÷ closing speed. The growth of the box is
    also used, which still works when an object's feet are out of view.
 8. **Specialist modules**: traffic light, zebra crossing, steps.
@@ -381,7 +383,7 @@ python -m soundvision --replay recordings/2026-12-16_101500   # a walk recorded 
 python tools/check_hardware.py soak 1 --video walk.mp4        # the Pi checks, with fake sensors
 python tools/check_hardware.py radar 30 --laptop --log radar.csv
 python tools/time_pipeline.py --laptop --video walk.mp4 --seconds 20   # try the timing tool
-python -m pytest                           # 351 tests (the 4 simulator app tests need Tk and a screen)
+python -m pytest                           # 366 tests (the 4 simulator app tests need Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
@@ -401,13 +403,14 @@ hardware specs (`SimSpecs` in `soundvision/sim.py`, plus `config.yaml`):
 * **Chest movement:** chest bounce while walking, and tilt-sensor noise.
 * **Detector:** misses small, far objects more often, boxes jitter, and results
   arrive one frame late (like the Pi at 15 fps).
-* **Ultrasonic sensor:** beam cone, about 10 readings a second, accuracy
+* **Ultrasonic sensor:** beam cone, a reading every 0.1 s at its own time
+  (between frames too, as on the device), accuracy
   ±(1 cm + 0.3%), echoes off the ground. It reports the distance to the
   nearest point of an object inside the cone (not its centre), and the
   sensor bobs about 2 cm up and down while walking.
 * **Radar:** 6 m range, ±60° sideways and ±35° up/down from where the pod is
-  aimed, 10 reports a second, about 7 cm noise, and the user's own arms
-  swinging behind them while walking.
+  aimed, a report every 0.1 s at its own time, about 7 cm noise, and the
+  user's own arms swinging behind them while walking.
 
 Change a setting in `config.yaml` (e.g. `mount.camera_height_m`) and the
 simulation changes with it. Every scenario also fails if a phrase is repeated
@@ -531,14 +534,11 @@ tune after user testing:
 
 ## Known limits
 
-* **Very slow frames and an awning just above the head.** At 6.9 fps (the
-  slowest 1% of frames with `--depth hailo` on the first Pi test) the
-  simulator's awning_high scenario (awning edge at 1.75 m) gets no "stop":
-  the pipeline uses only the newest ultrasonic reading each frame, and at
-  145 ms a frame only one reading lands between the echo standing out from
-  the ground and the beam passing under the awning, which is too few to
-  measure its closing speed. At 9 fps and above it passes. See
-  docs/pi_test_fixes_progress.md, item 8.
+* **Slow frames.** All simulator scenarios pass down to 6.9 fps (the slowest
+  1% of frames with `--depth hailo` on the first Pi test), awning_high
+  included: every ultrasonic reading is used, so even a slow frame rate
+  gets the two readings needed to measure an awning's closing speed
+  (docs/ultrasonic_readings_progress.md). Below that it is not tested.
 * **Ultrasonic aim.** The casing aims the ultrasonic sensor 5 deg above the
   camera (11 deg below horizontal), and `ultrasonic.mount_pitch_deg: -5` tells
   the software so. That is the highest aim at which, in the simulator, door
@@ -582,7 +582,9 @@ tune after user testing:
   clearly further away than the tracked one should be by now
   (`ultrasonic.exit_jump_m`): a lamp post beside a sign, or the trunk of a
   tree whose branch crosses the path, still echoes after the sign or branch
-  has left the beam. Each reading is used once, with its own time.
+  has left the beam. Each reading is used once, with its own time, and so
+  is every reading that came between two frames (below 10 fps there can be
+  several): a duplicate or out-of-order reading is dropped.
   The sensor can't tell whether it left the beam upward or sideways, so the
   camera decides (`ultrasonic.exit_check`), and only when the echo has
   really gone (not when another echo carries on, such as the lamp post next
@@ -593,7 +595,10 @@ tune after user testing:
   the hold, so a 20 cm sign or a 5 cm branch is enough. An awning that shows
   no edge (as bright as the sky, or dark in deep shadow) has no post either,
   so it keeps "stop". If the picture is dark, blurred or unclear, the hold is
-  kept, because that is the safer mistake. To try the check on real photos,
+  kept, because that is the safer mistake. When the echo was lost on a
+  reading taken before the picture, the post is looked for where it is in
+  the picture, the distance walked since then closer (the overhead edge
+  both there and where it was). To try the check on real photos,
   see "Testing the exit check on photos" below. In
   `hailo` mode the depth map can also drop the hold, but only where the camera
   sees up to head height. This check is tuned on simulated pictures only:

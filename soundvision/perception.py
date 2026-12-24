@@ -49,6 +49,8 @@ class SceneBuilder:
         self._us_reading_t: Optional[float] = None
         self._us_raw: Optional[Tuple[float, float]] = None
         self._us_holding = False
+        self._us_seen_t: Optional[float] = None     # newest reading time used (all readings)
+        self._frame_t: Optional[float] = None       # when the picture in self.frame was taken
         self._us_track: Optional[Tuple[float, float, float]] = None   # last tracked reading, its closing
         self._depth_history: List[Tuple[float, float]] = []
 
@@ -241,7 +243,7 @@ class SceneBuilder:
                 further = metres - (r0 - c0 * (self._us_raw[0] - t0))
             if coast is not None and (further > uc.exit_jump_m or (self._us_holding and not new)):
                 # the tracked thing has left the beam; something further on still echoes
-                if self._hold(pose, echo_continues=True):
+                if self._hold(pose, now, echo_continues=True):
                     out.append(coast)
             elif coast is not None and new and further > ECHO_NOISE_M and not self._us_holding:
                 # a bit further than the tracked thing should be: it may be leaving
@@ -251,7 +253,7 @@ class SceneBuilder:
             elif new:
                 self._track(us, now, pose, coast)
         elif coast is not None:
-            if self._hold(pose):
+            if self._hold(pose, now):
                 out.append(coast)
         else:
             self._us_last, self._us_holding = None, False
@@ -280,7 +282,8 @@ class SceneBuilder:
         self._us_holding = False
         self.exit_verdict = None
 
-    def _hold(self, pose: Optional[Pose], echo_continues: bool = False) -> bool:
+    def _hold(self, pose: Optional[Pose], now: Optional[float] = None,
+              echo_continues: bool = False) -> bool:
         """The tracked echo has been lost: keep it as a held obstacle, unless
         the camera shows it left through the side of the beam (a post beside
         the path). The camera is asked once per lost echo. Not when an echo
@@ -291,24 +294,29 @@ class SceneBuilder:
             self._us_holding = True
             self.exit_verdict = None
             if self._us_exit is not None and not echo_continues:
-                self.exit_verdict = self._check_exit(pose)
+                self.exit_verdict = self._check_exit(pose, now)
         if self.exit_verdict is not None and self.exit_verdict.side:
             self._us_last = None
             return False
         return True
 
-    def _check_exit(self, pose: Optional[Pose]):
+    def _check_exit(self, pose: Optional[Pose], now: Optional[float] = None):
         """Ask the camera whether the echo left through the side of the beam
         (exitcheck.py). Only in the moment the echo is lost; cheap (two small
-        edge checks on a half-size picture)."""
+        edge checks on a half-size picture). `now` is when the echo was lost:
+        an earlier reading in this frame (see build) is a little older than the
+        picture, and the user has walked on since."""
         uc = self.cfg.ultrasonic
         if not uc.exit_check or self.frame is None or pose is None:
             return None
         from .exitcheck import classify_exit
         r, top_edge = self._us_exit
         h = self.cfg.mount.camera_height_m - uc.below_camera_m
+        walked = 0.0
+        if now is not None and self._frame_t is not None and self._us_last is not None:
+            walked = self._us_last[2] * max(0.0, self._frame_t - now)
         try:
-            v = classify_exit(self.frame, self.ground, r, h, top_edge)
+            v = classify_exit(self.frame, self.ground, r, h, top_edge, walked_m=walked)
         except Exception as exc:                # never lose a warning to this check
             log.warning("exit check failed: %s", exc)
             return None
@@ -363,11 +371,27 @@ class SceneBuilder:
               depth: Optional[DepthResult], depth_pipe: Optional[DepthPipeline],
               ultrasonic_m: Optional[float], ultrasonic_working: bool,
               radar_obstacles: Sequence[Obstacle],
-              ultrasonic_t: Optional[float] = None) -> Scene:
+              ultrasonic_t: Optional[float] = None,
+              ultrasonic_earlier: Sequence[Tuple[float, Optional[float]]] = ()) -> Scene:
+        """ultrasonic_earlier: (time, metres or None) of the readings that came
+        since the previous frame before the newest one (ultrasonic_m at
+        ultrasonic_t). Each goes through the same tracking at its own time, as
+        if a frame had come then, so the distance history and the closing speed
+        get every reading: below 10 fps the sensor sends more than one a frame."""
         obstacles = self.camera_obstacles(tracks, now, depth, depth_pipe)
         depth_ok = depth is not None and depth.valid
+        self._frame_t = now
 
         clear_to = depth.body_clear_to_m if depth_ok else None
+        for t, m in sorted(ultrasonic_earlier, key=lambda r: r[0]):
+            if self._us_seen_t is not None and t <= self._us_seen_t:
+                continue                         # already used, or out of order
+            if ultrasonic_t is not None and t >= ultrasonic_t:
+                continue                         # the newest is used below
+            self.ultrasonic_obstacles(m, t, clear_to, pose, t)
+            self._us_seen_t = t
+        if ultrasonic_t is not None:
+            self._us_seen_t = ultrasonic_t if self._us_seen_t is None else max(self._us_seen_t, ultrasonic_t)
         for us in self.ultrasonic_obstacles(ultrasonic_m, now, clear_to, pose, ultrasonic_t):
             # A held echo stays an obstacle of its own: merged into something else
             # (the lamp post still echoing beside a sign, a pillar the camera sees)

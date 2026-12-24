@@ -128,12 +128,13 @@ def test_replay_to_test_cuts_the_walk_and_leaves_the_video_out(tmp_path):
     sys.path.insert(0, str(ROOT / "tools"))
     import replay_to_test
     record_sim("approach_person", tmp_path / "rec")
-    assert replay_to_test.main([str(tmp_path / "rec"), "walk", "--from", "1", "--to", "4",
+    # the cut holds the real "stop" (at 6.6 s on the full walk)
+    assert replay_to_test.main([str(tmp_path / "rec"), "walk", "--from", "4", "--to", "8",
                                 "--say", "stop", "--into", str(tmp_path / "tests")]) == 0
     dst = tmp_path / "tests" / "walk"
     assert not (dst / "video.avi").exists()
     times = [float(r["time_s"]) for r in csv.DictReader(open(dst / "steps.csv"))]
-    assert 1.0 <= times[0] and times[-1] <= 4.0
+    assert 4.0 <= times[0] and times[-1] <= 8.0
     from soundvision.app import main
     assert main(["--replay", str(dst), "--config", "none", "--quiet-log"]) == 0
     (dst / "expect.yaml").write_text("say: [traffic light]\n")

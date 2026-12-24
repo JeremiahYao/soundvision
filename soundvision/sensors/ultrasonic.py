@@ -12,7 +12,7 @@ import math
 import threading
 import time
 from collections import deque
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from ..config import UltrasonicConfig
 
@@ -42,8 +42,16 @@ class A02Parser:
         return out
 
 
+# The A02YYUW sends a reading about every 100 ms.
+READING_PERIOD_S = 0.1
+
+
 class Ultrasonic:
-    """Thread-safe latest reading in metres, with a short history."""
+    """Thread-safe latest reading in metres, with a short history.
+
+    Every reading is kept with its own time (strictly increasing), so the
+    pipeline can use all the readings that came since its previous frame, not
+    only the newest: below 10 frames a second there is often more than one."""
 
     def __init__(self, cfg: UltrasonicConfig, clock: Callable[[], float] = time.monotonic):
         self.cfg = cfg
@@ -66,15 +74,44 @@ class Ultrasonic:
             self.reader.stop()
 
     def _on_bytes(self, data: bytes) -> None:
-        for mm in self.parser.feed(data):
-            self.push(mm / 1000.0)
+        # Readings that arrive in one chunk (the reader thread was busy) were
+        # sent about READING_PERIOD_S apart: give them those times, ending now,
+        # not all the same time (that would look like a huge closing speed).
+        mms = self.parser.feed(data)
+        if not mms:
+            return
+        now = self.clock()
+        for i, mm in enumerate(mms):
+            self.push(mm / 1000.0, t=now - (len(mms) - 1 - i) * READING_PERIOD_S)
 
-    def push(self, metres: float, t: Optional[float] = None) -> None:
+    def push(self, metres: float, t: Optional[float] = None) -> bool:
+        """Add a reading. One no newer than the last is dropped (a duplicate or
+        out of order), so the times always increase. Returns whether it was kept."""
         t = self.clock() if t is None else t
         with self._lock:
+            if self._history and t <= self._history[-1][0]:
+                return False
             self._history.append((t, metres))
         for fn in self.listeners:
             fn(t, metres)
+        return True
+
+    def readings_between(self, after: Optional[float], before: Optional[float]) -> List[Tuple[float, float]]:
+        """Readings (time, metres) with after < time < before, oldest first:
+        those that came since the previous frame, apart from the newest."""
+        if after is None or before is None:
+            return []
+        with self._lock:
+            return [(t, m) for t, m in self._history if after < t < before]
+
+    def as_obstacle(self, m: float, device_pitch_rad: float, camera_height_m: float) -> Optional[float]:
+        """A reading that is a real obstacle: in range and not the ground echo; else None."""
+        if not (self.cfg.min_m <= m <= self.cfg.max_m):
+            return None
+        echo = self.ground_echo_m(device_pitch_rad, camera_height_m)
+        if m >= echo - self.cfg.ground_echo_margin_m:
+            return None
+        return m
 
     def latest(self, now: float) -> Optional[float]:
         """Newest reading in metres, or None if missing/stale/out of range."""
@@ -111,10 +148,7 @@ class Ultrasonic:
         m = self.latest(now)
         if m is None:
             return None
-        echo = self.ground_echo_m(device_pitch_rad, camera_height_m)
-        if m >= echo - self.cfg.ground_echo_margin_m:
-            return None
-        return m
+        return self.as_obstacle(m, device_pitch_rad, camera_height_m)
 
     def is_working(self, now: float) -> bool:
         with self._lock:
