@@ -27,8 +27,8 @@ TASK: Add simulator scenarios for something appearing suddenly close, to check t
 
 - [x] 1. Branch and this file.
 - [x] 2. The four scenarios (a)-(d), stop_in_time; distance and time left reported.
-- [ ] 3. Seeds 1-40 x 4 speeds x 2 configs x min_history 0.5 / 0: mean and worst stop distance and time left; anything more than one frame later or failing explained and fixed.
-- [ ] 4. If anything was fixed: PR #15's 3,040-run comparison again (false stops stay 0). Full test suite, --sim all at 4 speeds x 2 configs.
+- [x] 3. Seeds 1-40 x 4 speeds x 2 configs x min_history 0.5 / 0: mean and worst stop distance and time left; anything more than one frame later or failing explained and fixed.
+- [x] 4. If anything was fixed: PR #15's 3,040-run comparison again (false stops stay 0). Full test suite, --sim all at 4 speeds x 2 configs.
 - [ ] 5. README/docs, PR "Scenarios: someone appears suddenly" (not merged).
 
 ## Log
@@ -54,3 +54,34 @@ TASK: Add simulator scenarios for something appearing suddenly close, to check t
   2. **The closing speed of a new track lags (also with the rule off).** The distance from the box's foot point reads 1.1-1.3 m/s for the first frames instead of 1.8 (stepping in sideways), and the width-based looming estimate is useless while they turn into the path (2.5-4 s). Fix: within 2.7 m, the box height also gives a time to contact, used like the looming one when it is shorter (closing = distance / that time). It fits a straight line through 1 / height (`Track.size_ttc_now`), exact for steady closing; a line through log(height), as PR #15's `size_ttc` uses, lags (1.4 s where it was 1.2 s). PR #15's far-range confirmation still uses `size_ttc` unchanged.
   3. **The side position lags (also with the rule off).** Detections arrive a frame late and the position is smoothed, so while the person steps in at 1.5 m/s the camera puts them 0.2-0.3 m further out than they are. Their box edge then looks 0.28 m or more beside the walking line, which is "beside the path, never stop". The existing crossing check (`will_cross`) looks only at where they will be at contact time; at 1.5 m/s sideways that is past the path on the other side. Fix: crossing the walking line before contact, when contact is within urgent_ttc_s (1.5 s), counts as coming into the path. Limited to 1.5 s so that lateral-speed noise can't pull in people standing beside the path.
   No setting or threshold changed. Tests: tests/test_sudden_appear.py (34; 11 of them fail on the code before the fix).
+- Item 3 (numbers). The four scenarios x seeds 1-40 x 19.4, 14.9, 9.0, 6.9 fps x `--config none` and `config.yaml` x camera_stop_min_history_s 0.5 and 0: 2,560 runs on the code before the fix and 2,560 after. Both configs gave identical results in every run, so one row stands for both. "Stop distance" and "time left" are the true ones at the first "stop"; worst = nearest / least.
+
+| Scenario | fps | before the fix: passed (0.5 / 0) | stop distance mean, worst (0.5) | (0) | after the fix: passed (0.5 / 0) | stop distance mean, worst (0.5) | (0) | time left mean, worst (0.5) | (0) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| step_out_25 | 19.4 | 40 / 39 | 0.78, 0.78 m | 0.82, 0.78 m | 40 / 39 | 0.78, 0.78 m | 0.82, 0.78 m | 0.98, 0.98 s | 1.03, 0.98 s |
+| step_out_25 | 14.9 | 40 / 40 | 0.77, 0.75 m | 0.77, 0.75 m | 40 / 40 | 0.77, 0.75 m | 0.77, 0.75 m | 0.96, 0.94 s | 0.96, 0.94 s |
+| step_out_25 | 9.0 | 40 / 40 | 0.75, 0.71 m | 0.75, 0.71 m | 40 / 40 | 0.75, 0.71 m | 0.75, 0.71 m | 0.93, 0.89 s | 0.93, 0.89 s |
+| step_out_25 | 6.9 | 40 / 40 | 0.74, 0.71 m | 0.74, 0.71 m | 40 / 40 | 0.74, 0.71 m | 0.74, 0.71 m | 0.93, 0.89 s | 0.93, 0.89 s |
+| step_out_15 | 19.4 | 40 / 40 | 0.78, 0.77 m | 0.78, 0.77 m | 40 / 40 | 0.78, 0.77 m | 0.78, 0.77 m | 0.97, 0.96 s | 0.97, 0.96 s |
+| step_out_15 | 14.9 | 40 / 40 | 0.77, 0.77 m | 0.77, 0.77 m | 40 / 40 | 0.77, 0.77 m | 0.77, 0.77 m | 0.96, 0.96 s | 0.96, 0.96 s |
+| step_out_15 | 9.0 | 40 / 40 | 0.78, 0.78 m | 0.78, 0.78 m | 40 / 40 | 0.78, 0.78 m | 0.78, 0.78 m | 0.98, 0.97 s | 0.98, 0.97 s |
+| step_out_15 | 6.9 | 40 / 40 | 0.77, 0.76 m | 0.77, 0.76 m | 40 / 40 | 0.77, 0.76 m | 0.77, 0.76 m | 0.96, 0.95 s | 0.96, 0.95 s |
+| step_out_toward | 19.4 | 0 / 14 | 1.60, 1.51 m | 1.85, 1.51 m | 40 / 40 | 2.31, 2.07 m | 2.31, 2.07 m | 1.29, 1.15 s | 1.29, 1.15 s |
+| step_out_toward | 14.9 | 0 / 12 | 1.57, 1.46 m | 1.76, 1.46 m | 40 / 40 | 2.27, 1.94 m | 2.27, 1.94 m | 1.26, 1.08 s | 1.26, 1.08 s |
+| step_out_toward | 9.0 | 0 / 1 | 1.48, 1.48 m | 1.48, 1.48 m | 40 / 40 | 2.04, 1.68 m | 2.04, 1.68 m | 1.14, 0.93 s | 1.14, 0.93 s |
+| step_out_toward | 6.9 | 37 / 39 | 1.33, 1.09 m | 1.55, 1.09 m | 40 / 40 | 1.84, 1.35 m | 1.84, 1.35 m | 1.03, 0.75 s | 1.03, 0.75 s |
+| step_out_side | 19.4 | 40 / 39 | 0.78, 0.74 m | 0.82, 0.74 m | 40 / 39 | 0.78, 0.74 m | 0.82, 0.74 m | 0.98, 0.93 s | 1.03, 0.93 s |
+| step_out_side | 14.9 | 40 / 40 | 0.75, 0.75 m | 0.75, 0.75 m | 40 / 40 | 0.75, 0.75 m | 0.75, 0.75 m | 0.94, 0.94 s | 0.94, 0.94 s |
+| step_out_side | 9.0 | 40 / 40 | 0.71, 0.71 m | 0.71, 0.71 m | 40 / 40 | 0.71, 0.71 m | 0.71, 0.71 m | 0.89, 0.89 s | 0.89, 0.89 s |
+| step_out_side | 6.9 | 40 / 40 | 0.74, 0.71 m | 0.74, 0.71 m | 40 / 40 | 0.74, 0.71 m | 0.74, 0.71 m | 0.93, 0.89 s | 0.93, 0.89 s |
+
+  - Before the fix: 438 of 2,560 runs failed. 0.5 made 136 "stop"s more than one frame later than 0, all in step_out_toward. With 0, step_out_toward also failed in 103 of 160 runs (both configs): the distance lag and the side-position lag (causes 2 and 3).
+  - After the fix: all 1,280 runs with 0.5 pass. 0.5 and 0 give the same "stop" time in 1,276 of 1,280 pairs, so no "stop" is later with 0.5, by a frame or by anything.
+  - The other 4 are seed 1 at 19.4 fps (step_out_25 and step_out_side, both configs). With 0 there is a false "stop" for the person standing 2.39 m ahead with 3.0 s left, from a 3-point distance fit over 0.10 s: exactly the noise PR #15 is for. It uses up the cooldown, so the real "stop" comes too late and those 4 runs fail with 0. With 0.5 they pass, with a stop at 0.78 m. These are the only failures after the fix, and the reason the "0" mean distances at 19.4 fps are 0.82 m instead of 0.78 m.
+  - step_out_25, step_out_15 and step_out_side get the 0.8 m "this close" stop (0.71-0.78 m, 0.89-0.98 s left: the existing STOP_IN_TIME deadline, 0.8 m less one frame of walking and 2 cm). step_out_side's "stop" comes from the camera or from the ultrasonic once the beam finds the person, at the same distances as step_out_25.
+- Item 4: PR #15's comparison on the final code (the 38 scenarios before this branch x seeds 1-40, config none, at 15 and 6.9 fps, 3,040 runs; the same scripts as PR #15):
+  - All 3,040 pass; false "stop"s 0 and 0 (as with PR #15; main had 2 and 1); early "stop"s 1 and 6 (unchanged).
+  - Of the 1,520 "stop"s, 1,519 are at the same moment and distance as with PR #15. The one that differs is approach_person seed 27 at 6.9 fps: 1.35 m with 1.12 s left, instead of 1.00 m with 0.83 s, so earlier (the box-height estimate near).
+  - Real "stop" mean and worst distances per scenario: identical, except approach_person at 6.9 fps, whose mean goes from 1.05 to 1.06 m.
+  - Full suite: 414 passed, 1 skipped, 2 xfailed. The 4 Tk simulator-app tests pass.
+  - `--sim all` at 19.4, 14.9, 9.0, 6.9 fps and the default, both configs: 42/42 everywhere. For the 38 earlier scenarios, the output is identical to PR #15's line for line in all 10 runs.
