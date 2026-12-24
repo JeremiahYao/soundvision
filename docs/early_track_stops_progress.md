@@ -31,7 +31,7 @@ DO:
 - [x] 3. Baseline (before): many-seed runs (seeds 1-40, 15 fps and 6.9 fps, all scenarios), --sim all at 4 speeds x 2 configs.
 - [x] 4. Fix the cause.
 - [x] 5. After: everything in 3 again, compared; full test suite; regression test.
-- [ ] 6. README/docs, PR "No false stop from new camera tracks" (not merged).
+- [x] 6. README/docs, PR "No false stop from new camera tracks" (not merged).
 
 ## Log
 
@@ -154,3 +154,4 @@ before: 1520 runs, 1520 passed, 1 false stops, 6 early stops.
 after: 1520 runs, 1520 passed, 0 false stops, 6 early stops. Scenarios with every run passing and no stop are not listed.
 
   - Every "stop" compared one by one: of 762 (15 fps) and 760 (6.9 fps) before, the only differences are the three false ones. approach_person seed 27 and person_walking_toward seed 27 (15 fps) lose their false stop, which also makes person_walking_toward 40/40 (seed 27 failed before). person_walking_toward seed 5 (6.9 fps) loses its false stop at 5.87 m and gets its real one at 2.48 m with 1.38 s left (before, the false one used up the stop). Every other stop is at the same time and distance. Real stops: mean and worst distance identical in every scenario. False stops: 2 -> 0 (15 fps), 1 -> 0 (6.9 fps). The early stops (1.6-2.5 s left) are unchanged: 1 and 6, from established tracks.
+- Item 6: README ("No \"stop\" from a camera track's first few frames", the new setting in the tuning list, test count 378) and docs/first-pi-test.md (how to read which sensor made each "stop" in alerts.csv). The only config change is the new setting alerts.camera_stop_min_history_s (0.5 s), tested in tests/test_early_track_stops.py; no other default or threshold changed; casing/ untouched. PR "No false stop from new camera tracks" opened, not merged.
