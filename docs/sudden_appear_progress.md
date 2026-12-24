@@ -41,10 +41,11 @@ TASK: Add simulator scenarios for something appearing suddenly close, to check t
   - step_out_side: 2.5 m ahead, stands 0.5 m left of the walking line (body edge 0.25 m from it).
   Two additions they needed:
   - (1) `Scenario.steps_in_at` and a cap in `SimSession.stop_deadline`. For step_out_toward (1.8 m/s together) the rule's own "stop" distance is 1.8 x 1.5 = 2.7 m, before the person even steps out, so the existing STOP_IN_TIME deadline could never be met. For something that steps in suddenly, the deadline is now at most where it is (detect_latency_frames + 3) frames after stepping into the path: a frame of detection delay, a second detection to make a track, three distances for a speed. Scenarios without steps_in_at are unchanged.
-  - (2) Events now change speeds mid-walk. The sensor readings between frames (PR #14's `_rewound`) went back at the current speeds, which assumed events never change them. `SimWorld.step` now keeps the speeds it used, and `_rewound` goes back at those: exact, and for steady motion the same arithmetic as before.
+  - (2) Exact motion: `SimObject.moves`, a schedule of own speeds (from time, v_forward, v_lateral), which the world follows exactly, also between frames (`SimObject.own_move`, used by `SimWorld.step` and `_rewound`). A first version used scenario events to change the speeds, but an event only acts at the end of the frame step it falls in, so the person stopped a frame late (0.55 m beside the line instead of 0.5) and stepped in 0.11 m nearer than asked, by an amount that depended on the frame rate. Objects without `moves` are moved exactly as before. The distance when stepping in (`SimSession._d_in`) is taken at the step-in moment, not at the next frame.
   Seed 1, 15 fps, config none, with the default camera_stop_min_history_s 0.5:
   - step_out_25: "stop" at 0.8 m, 1.0 s left (PASS);
   - step_out_15: 0.8 m, 1.0 s (PASS);
   - step_out_side: 0.8 m, 1.0 s (PASS);
   - step_out_toward: 1.4 m, 0.8 s left, at 1.73 s: FAIL, 0.34 m late. With the rule off (0) it is at 1.33 s, 2.1 m away, 1.2 s left: PASS. Six frames later with the rule: item 3.
   In step_out_side the ultrasonic first sees the person at 2.6 s ("obstacle ahead near"), about 1.2 m away.
+- Item 2, correction: the first numbers above and the first sweep (item 3) used the event version; the sweep is rerun with exact motion.

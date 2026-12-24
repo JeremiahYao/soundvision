@@ -89,6 +89,37 @@ class SimObject:
     light: Optional[str] = None      # traffic light colour: "red"/"green"
     appear_at: float = 0.0
     vanish_at: float = 1e9
+    # Changes of own speed: (from time, v_forward, v_lateral), in time order.
+    # The world moves it exactly along them, also between frames (a person
+    # stepping out of a doorway and stopping in the path).
+    moves: List[Tuple[float, float, float]] = field(default_factory=list)
+
+    def own_move(self, t0: float, t1: float) -> Tuple[float, float]:
+        """How far it moves by its own speed from t0 to t1 (forward, lateral)."""
+        if not self.moves:
+            return self.v_forward * (t1 - t0), self.v_lateral * (t1 - t0)
+        lo, hi = min(t0, t1), max(t0, t1)
+        df = dl = 0.0
+        vf, vl = self._start_v
+        start = -1e9
+        for t_change, nvf, nvl in self.moves + [(1e9, 0.0, 0.0)]:
+            a, b = max(lo, start), min(hi, t_change)
+            if b > a:
+                df += vf * (b - a)
+                dl += vl * (b - a)
+            start, vf, vl = t_change, nvf, nvl
+        sign = 1.0 if t1 >= t0 else -1.0
+        return sign * df, sign * dl
+
+    def speed_at(self, t: float) -> Tuple[float, float]:
+        vf, vl = self._start_v
+        for t_change, nvf, nvl in self.moves:
+            if t >= t_change:
+                vf, vl = nvf, nvl
+        return vf, vl
+
+    def __post_init__(self):
+        self._start_v = (self.v_forward, self.v_lateral)
 
 
 @dataclass
@@ -155,7 +186,6 @@ class SimWorld:
         self._us_next, self._us_value = 0.0, None
         self.us_fresh = False             # did the last ultrasonic() call make a new reading?
         self._radar_next, self._radar_value = 0.0, []
-        self._step_v = None
 
     def pose(self) -> Pose:
         bounce = math.radians(self.sc.bounce_deg) * math.sin(2 * math.pi * 1.8 * self.t)
@@ -172,13 +202,15 @@ class SimWorld:
         return Pose(math.radians(self.sc.pitch_deg) + bounce, 0.0, from_imu=True, timestamp=self.t)
 
     def step(self, dt: float) -> None:
-        # the speeds used for this step, for readings taken within it (_rewound):
-        # an event at its end may change them (someone stops walking)
-        self._step_v = ([(o.v_forward, o.v_lateral) for o in self.sc.objects],
-                        [r.closing for r in self.sc.rear])
         self.t += dt
         self.travelled += self.sc.user_speed * dt
         for o in self.sc.objects:
+            if o.moves:
+                df, dl = o.own_move(self.t - dt, self.t)
+                o.forward += df - self.sc.user_speed * dt
+                o.lateral += dl
+                o.v_forward, o.v_lateral = o.speed_at(self.t)
+                continue
             o.forward += (o.v_forward - self.sc.user_speed) * dt
             o.lateral += o.v_lateral * dt
         for r in self.sc.rear:
@@ -390,27 +422,27 @@ class SimWorld:
     def _rewound(self, t: float):
         """The world as it was at time t (a little before self.t, within the last
         step), for a sensor reading taken between two frames. Everything in the
-        world moves at a steady speed within a step, so going back at the
-        speeds used for that step is exact, even when an event at its end
-        changed them; the state is put back exactly afterwards."""
+        world moves at a steady speed, so going back is exact; the state is put
+        back exactly afterwards. (Scenario events only switch traffic lights,
+        which neither sensor sees.)"""
         back = self.t - t
-        if getattr(self, "_step_v", None) is not None:
-            obj_v, rear_v = self._step_v
-        else:
-            obj_v = [(o.v_forward, o.v_lateral) for o in self.sc.objects]
-            rear_v = [r.closing for r in self.sc.rear]
         saved = (self.t, self.travelled, [(o.forward, o.lateral) for o in self.sc.objects],
                  [r.distance for r in self.sc.rear])
         try:
             if back > 0:
                 self.t = t
                 self.travelled -= self.sc.user_speed * back
-                for o, (vf, vl) in zip(self.sc.objects, obj_v):
-                    o.forward -= (vf - self.sc.user_speed) * back
-                    o.lateral -= vl * back
-                for r, closing in zip(self.sc.rear, rear_v):
+                for o in self.sc.objects:
+                    if o.moves:            # exactly along its speed changes
+                        df, dl = o.own_move(t, t + back)
+                        o.forward -= df - self.sc.user_speed * back
+                        o.lateral -= dl
+                        continue
+                    o.forward -= (o.v_forward - self.sc.user_speed) * back
+                    o.lateral -= o.v_lateral * back
+                for r in self.sc.rear:
                     if t >= r.appear_at:
-                        r.distance += closing * back
+                        r.distance += r.closing * back
             yield
         finally:
             self.t, self.travelled = saved[0], saved[1]
@@ -676,20 +708,13 @@ def _step_out(name: str, description: str, ahead: float, final_lat: float = 0.1,
     t_in = STEP_OUT_AT + (abs(DOOR_LAT) - in_lat) / STEP_SPEED
     t_stop = STEP_OUT_AT + (abs(DOOR_LAT) - abs(final_lat)) / STEP_SPEED
     forward0 = ahead + user_speed * t_in + toward * (t_in - STEP_OUT_AT)
-    person = SimObject(0, forward0, DOOR_LAT, appear_at=STEP_OUT_AT)
-
-    def step_out(w):
-        o = w.sc.objects[0]
-        o.v_lateral = STEP_SPEED if final_lat > DOOR_LAT else -STEP_SPEED
-        o.v_forward = -toward
-
-    def stand(w):
-        w.sc.objects[0].v_lateral = 0.0
+    side = STEP_SPEED if final_lat > DOOR_LAT else -STEP_SPEED
+    person = SimObject(0, forward0, DOOR_LAT, appear_at=STEP_OUT_AT,
+                       moves=[(STEP_OUT_AT, -toward, side), (t_stop, -toward, 0.0)])
     closing = user_speed + toward
     duration = t_in + (ahead - 0.2) / closing + 0.3
     return Scenario(name, description, duration=round(duration, 2), user_speed=user_speed,
-                    objects=[person], events=[(STEP_OUT_AT, step_out), (t_stop, stand)],
-                    expect=["stop"], steps_in_at=t_in)
+                    objects=[person], expect=["stop"], steps_in_at=t_in)
 
 
 def _sudden_scenarios() -> List["Scenario"]:
