@@ -80,6 +80,20 @@ growing fast since the track began (a bicycle riding at the user, tracked
 from far away). Anything within 0.8 m still gets "stop" at once, and the
 ultrasonic's "stop" is unchanged.
 
+**Someone stepping out suddenly close.** Within 2.7 m (where "stop" comes
+for something closing at 1.8 m/s), three boxes are enough. If the box's
+height grows that fast, the track's closing speed is trusted at once, and
+the box height also gives a time to contact. Up close, that is more reliable
+than the distance from the feet while someone steps in sideways. Someone who
+will cross the walking line before contact, within the 1.5 s "stop" time,
+counts as coming into the path, even while the camera's side estimate
+(a frame late) still puts them beside it. Four simulator scenarios check
+this: a person steps out of a doorway 2.5 m or 1.5 m ahead and stands still,
+steps out 2.5 m ahead and walks at the user at 1 m/s, or stands 0.5 m to the
+side, where the ultrasonic beam misses them at first. They get "stop" in
+time at 6.9-19.4 fps over 40 seeds, as soon as they would with the 0.5 s rule
+off (docs/sudden_appear_progress.md).
+
 **At start-up** it says "soundvision ready", or "soundvision restarted" only
 when the service was started again after a crash or a freeze (not after
 `sudo systemctl stop`, Ctrl+C or a run started by hand). A part that isn't
@@ -392,7 +406,7 @@ python -m soundvision --replay recordings/2026-12-16_101500   # a walk recorded 
 python tools/check_hardware.py soak 1 --video walk.mp4        # the Pi checks, with fake sensors
 python tools/check_hardware.py radar 30 --laptop --log radar.csv
 python tools/time_pipeline.py --laptop --video walk.mp4 --seconds 20   # try the timing tool
-python -m pytest                           # 378 tests (the 4 simulator app tests need Tk and a screen)
+python -m pytest                           # 416 tests (the 4 simulator app tests need Tk and a screen)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
@@ -443,7 +457,7 @@ What it does:
 * **Code folder:** the app runs whatever SoundVision code is in the folder you
   pick. Edit the code, press **Reload code**, press **Play**, and you hear the
   change straight away. No restart.
-* **Scene:** pick one of the 38 scenarios and change it: walking speed, how far
+* **Scene:** pick one of the 42 scenarios and change it: walking speed, how far
   away the object starts, how fast it comes at you, how far to the side.
 * **Hardware tabs:** camera resolution and lens, camera height and tilt, chest
   bounce, ultrasonic beam and range, radar range and noise, Pi frame rate and

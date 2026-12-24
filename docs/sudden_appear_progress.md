@@ -29,7 +29,7 @@ TASK: Add simulator scenarios for something appearing suddenly close, to check t
 - [x] 2. The four scenarios (a)-(d), stop_in_time; distance and time left reported.
 - [x] 3. Seeds 1-40 x 4 speeds x 2 configs x min_history 0.5 / 0: mean and worst stop distance and time left; anything more than one frame later or failing explained and fixed.
 - [x] 4. If anything was fixed: PR #15's 3,040-run comparison again (false stops stay 0). Full test suite, --sim all at 4 speeds x 2 configs.
-- [ ] 5. README/docs, PR "Scenarios: someone appears suddenly" (not merged).
+- [x] 5. README/docs, PR "Scenarios: someone appears suddenly" (not merged).
 
 ## Log
 
@@ -85,3 +85,4 @@ TASK: Add simulator scenarios for something appearing suddenly close, to check t
   - Real "stop" mean and worst distances per scenario: identical, except approach_person at 6.9 fps, whose mean goes from 1.05 to 1.06 m.
   - Full suite: 414 passed, 1 skipped, 2 xfailed. The 4 Tk simulator-app tests pass.
   - `--sim all` at 19.4, 14.9, 9.0, 6.9 fps and the default, both configs: 42/42 everywhere. For the 38 earlier scenarios, the output is identical to PR #15's line for line in all 10 runs.
+- Item 5: README ("Someone stepping out suddenly close", 416 tests, 42 scenarios). No setting, default or threshold changed; casing/ untouched. PR "Scenarios: someone appears suddenly" opened, not merged. It is based on PR #15's branch, which was not yet merged.
