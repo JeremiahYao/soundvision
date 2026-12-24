@@ -56,6 +56,9 @@ class Track:
         self.last_seen = now
         self.history: deque = deque(maxlen=30)  # (t, forward, lateral)
         self.widths: deque = deque(maxlen=20)   # (t, box width in pixels)
+        # (t, box height in pixels) for every frame the track is seen, also
+        # while it is still too far away to have a distance (sizes, size_ttc)
+        self.sizes: deque = deque(maxlen=30)
         self._smoothed: Optional[Tuple[float, float]] = None
 
     def update(self, det: Detection, now: float) -> None:
@@ -91,6 +94,53 @@ class Track:
         pts = self._recent(window_s)
         slope = fit_slope([(t, l) for t, _, l in pts])
         return 0.0 if slope is None else slope
+
+    def span(self, window_s: float = 0.8) -> float:
+        """How long the distances that closing_speed() fits cover (s)."""
+        pts = self._recent(window_s)
+        return pts[-1][0] - pts[0][0] if pts else 0.0
+
+    def add_size(self, now: float, height_px: float) -> None:
+        self.sizes.append((now, max(height_px, 1.0)))
+
+    def size_ttc(self, min_span_s: float, window_s: float = 0.8) -> float:
+        """Time to collision from how fast the box height has grown over the
+        last window_s (over at least min_span_s), or inf. Unlike looming_ttc
+        it works on small, far boxes too: it needs no distance and no minimum
+        width, so it has the whole life of the track, not only the part
+        within range."""
+        if not self.sizes:
+            return float("inf")
+        t_end = self.sizes[-1][0]
+        pts = [(t, math.log(h)) for t, h in self.sizes if t_end - t <= window_s]
+        if len(pts) < 3 or pts[-1][0] - pts[0][0] < min_span_s:
+            return float("inf")
+        slope = fit_slope(pts)
+        if slope is None or slope <= 0.0:
+            return float("inf")
+        return 1.0 / slope
+
+    def size_ttc_now(self, window_s: float = 0.8) -> float:
+        """Time to collision at the latest box, from the box height over the
+        last window_s (three boxes are enough), or inf. The height is
+        proportional to 1 / distance, so for something closing at a steady
+        speed 1 / height falls along a straight line, which reaches zero at
+        contact: this fits that line. (A straight line through log(height), as
+        size_ttc uses, lags behind: it read 1.4 s where it was really 1.2 s.)"""
+        if not self.sizes:
+            return float("inf")
+        t_end = self.sizes[-1][0]
+        pts = [(t, 1.0 / h) for t, h in self.sizes if t_end - t <= window_s and h > 0]
+        slope = fit_slope(pts)
+        if slope is None or slope >= 0.0:
+            return float("inf")
+        n = len(pts)
+        mt = sum(t for t, _ in pts) / n
+        mv = sum(v for _, v in pts) / n
+        now_v = mv + slope * (t_end - mt)        # the fitted line at the latest box
+        if now_v <= 0.0:
+            return 0.0
+        return now_v / -slope
 
     def add_width(self, now: float, width_px: float) -> None:
         self.widths.append((now, max(width_px, 1.0)))

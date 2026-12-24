@@ -89,6 +89,37 @@ class SimObject:
     light: Optional[str] = None      # traffic light colour: "red"/"green"
     appear_at: float = 0.0
     vanish_at: float = 1e9
+    # Changes of own speed: (from time, v_forward, v_lateral), in time order.
+    # The world moves it exactly along them, also between frames (a person
+    # stepping out of a doorway and stopping in the path).
+    moves: List[Tuple[float, float, float]] = field(default_factory=list)
+
+    def own_move(self, t0: float, t1: float) -> Tuple[float, float]:
+        """How far it moves by its own speed from t0 to t1 (forward, lateral)."""
+        if not self.moves:
+            return self.v_forward * (t1 - t0), self.v_lateral * (t1 - t0)
+        lo, hi = min(t0, t1), max(t0, t1)
+        df = dl = 0.0
+        vf, vl = self._start_v
+        start = -1e9
+        for t_change, nvf, nvl in self.moves + [(1e9, 0.0, 0.0)]:
+            a, b = max(lo, start), min(hi, t_change)
+            if b > a:
+                df += vf * (b - a)
+                dl += vl * (b - a)
+            start, vf, vl = t_change, nvf, nvl
+        sign = 1.0 if t1 >= t0 else -1.0
+        return sign * df, sign * dl
+
+    def speed_at(self, t: float) -> Tuple[float, float]:
+        vf, vl = self._start_v
+        for t_change, nvf, nvl in self.moves:
+            if t >= t_change:
+                vf, vl = nvf, nvl
+        return vf, vl
+
+    def __post_init__(self):
+        self._start_v = (self.v_forward, self.v_lateral)
 
 
 @dataclass
@@ -128,6 +159,11 @@ class Scenario:
     # The first "stop" must come no later than the device's own rule allows
     # (alerts.urgent_ttc_s / urgent_distance_m, see SimSession.stop_deadline).
     stop_in_time: bool = False
+    # When the thing that must get "stop" steps into the walking path, for
+    # something that appears suddenly (None: it is there from the start). If
+    # that is already inside the rule's "stop" distance, "in time" means as
+    # soon as the pipeline can first measure a closing speed (stop_deadline).
+    steps_in_at: Optional[float] = None
 
 
 class SimWorld:
@@ -169,6 +205,12 @@ class SimWorld:
         self.t += dt
         self.travelled += self.sc.user_speed * dt
         for o in self.sc.objects:
+            if o.moves:
+                df, dl = o.own_move(self.t - dt, self.t)
+                o.forward += df - self.sc.user_speed * dt
+                o.lateral += dl
+                o.v_forward, o.v_lateral = o.speed_at(self.t)
+                continue
             o.forward += (o.v_forward - self.sc.user_speed) * dt
             o.lateral += o.v_lateral * dt
         for r in self.sc.rear:
@@ -391,6 +433,11 @@ class SimWorld:
                 self.t = t
                 self.travelled -= self.sc.user_speed * back
                 for o in self.sc.objects:
+                    if o.moves:            # exactly along its speed changes
+                        df, dl = o.own_move(t, t + back)
+                        o.forward -= df - self.sc.user_speed * back
+                        o.lateral -= dl
+                        continue
                     o.forward -= (o.v_forward - self.sc.user_speed) * back
                     o.lateral -= o.v_lateral * back
                 for r in self.sc.rear:
@@ -631,6 +678,7 @@ def scenarios() -> Dict[str, Scenario]:
                  expect=["obstacle", "stop"]),
     ]
     s += _side_post_scenarios()
+    s += _sudden_scenarios()
     for sc in s:
         if sc.name in STOP_IN_TIME:
             sc.stop_in_time = True
@@ -642,7 +690,47 @@ def scenarios() -> Dict[str, Scenario]:
 STOP_IN_TIME = {"glass_door", "glass_door_framed", "pole_in_path", "awning", "awning_low", "awning_high",
                 "sign_narrow", "awning_with_pillars", "sign_by_lamppost", "awning_over_tactile_strip",
                 "branch_over_path", "sign_020", "sign_030", "sign_020_by_lamppost", "awning_like_sky",
-                "awning_in_shadow"}
+                "awning_in_shadow", "step_out_25", "step_out_15", "step_out_toward", "step_out_side"}
+
+
+STEP_OUT_AT = 1.0      # when the person in the doorway starts to step out (s)
+STEP_SPEED = 1.5       # how fast they step sideways out of it (m/s)
+DOOR_LAT = -0.95       # where they stand in the doorway: body edge 0.7 m left of the walking line
+
+
+def _step_out(name: str, description: str, ahead: float, final_lat: float = 0.1,
+              toward: float = 0.0, user_speed: float = 0.8) -> "Scenario":
+    """A person hidden in a doorway beside the path steps out (sideways at
+    STEP_SPEED) and stops at final_lat; they are in the path (body within
+    0.55 m of the walking line, as SimSession._truth counts it) when `ahead`
+    m away. toward > 0: from stepping out, they walk toward the user."""
+    in_lat = 0.55 + 0.25                                   # centre where the body enters the path
+    t_in = STEP_OUT_AT + (abs(DOOR_LAT) - in_lat) / STEP_SPEED
+    t_stop = STEP_OUT_AT + (abs(DOOR_LAT) - abs(final_lat)) / STEP_SPEED
+    forward0 = ahead + user_speed * t_in + toward * (t_in - STEP_OUT_AT)
+    side = STEP_SPEED if final_lat > DOOR_LAT else -STEP_SPEED
+    person = SimObject(0, forward0, DOOR_LAT, appear_at=STEP_OUT_AT,
+                       moves=[(STEP_OUT_AT, -toward, side), (t_stop, -toward, 0.0)])
+    closing = user_speed + toward
+    duration = t_in + (ahead - 0.2) / closing + 0.3
+    return Scenario(name, description, duration=round(duration, 2), user_speed=user_speed,
+                    objects=[person], expect=["stop"], steps_in_at=t_in)
+
+
+def _sudden_scenarios() -> List["Scenario"]:
+    """Someone appears suddenly close: the camera track is new, so these check
+    that alerts.camera_stop_min_history_s never makes a real "stop" late."""
+    return [
+        _step_out("step_out_25", "A person steps out of a doorway into the path 2.5 m ahead and "
+                  "stands still: \"stop\" in time.", 2.5),
+        _step_out("step_out_15", "A person steps out of a doorway into the path 1.5 m ahead and "
+                  "stands still: \"stop\" in time.", 1.5),
+        _step_out("step_out_toward", "A person steps out of a doorway 2.5 m ahead and walks toward "
+                  "the user at 1 m/s: \"stop\" in time.", 2.5, toward=1.0),
+        _step_out("step_out_side", "A person steps out of a doorway 2.5 m ahead and stands 0.5 m "
+                  "left of the walking line (body edge 0.25 m from it), where the ultrasonic beam "
+                  "misses them at first: \"stop\" in time.", 2.5, final_lat=-0.5),
+    ]
 
 
 POST_W = 0.15          # square linkway post / door frame, 15 cm across

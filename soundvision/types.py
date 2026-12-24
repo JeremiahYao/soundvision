@@ -99,6 +99,9 @@ class Obstacle:
     distance_is_max: bool = False
     # True for an ultrasonic obstacle kept after it left the beam (not measured now).
     held: bool = False
+    # False for a camera track whose closing speed is measured over too short
+    # a time to be trusted for "stop" (alerts.camera_stop_min_history_s).
+    closing_confirmed: bool = True
     # Gap between the walking line and the obstacle's nearest edge (m), or None
     # when unknown (an ultrasonic echo): unknown counts as in the path.
     clearance_m: Optional[float] = None

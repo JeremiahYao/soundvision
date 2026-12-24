@@ -84,6 +84,7 @@ class SimSession:
                              depth=self.depth, ultrasonic=self.ultra, radar=self.radar,
                              read_hw=False)
         self.metrics = Metrics()
+        self._d_in: Optional[float] = None
         self.frame = None
         self.result = None
 
@@ -142,6 +143,11 @@ class SimSession:
 
     def _measure(self, res) -> None:
         d, ttc = self._truth()
+        if (self.sc.steps_in_at is not None and self._d_in is None
+                and self.world.t >= self.sc.steps_in_at - 1e-9 and d is not None):
+            # how far ahead it was when it stepped into the path (this frame
+            # can be a little later)
+            self._d_in = d + self._closing() * (self.world.t - self.sc.steps_in_at)
         if d is not None:
             m = self.metrics
             m.min_distance = d if m.min_distance is None else min(m.min_distance, d)
@@ -169,17 +175,28 @@ class SimSession:
                 missing.append(f"\"stop\" in time ({late:.2f} m late)")
         return (not missing and not present), missing, present
 
+    def _closing(self) -> float:
+        """The scenario's closing speed: the user's plus the fastest object's toward them."""
+        return self.sc.user_speed - min((o.v_forward for o in self.sc.objects), default=0.0)
+
     def stop_deadline(self) -> Tuple[float, float]:
         """The distance by which the device's own rule says "stop" (alerts.urgent_*)
         for this scenario's closing speed, and the allowance for the rule being
         checked once per processed frame (one frame of closing, plus 2 cm of
         sensor accuracy)."""
         a = self.cfg.alerts
-        closing = self.sc.user_speed - min((o.v_forward for o in self.sc.objects), default=0.0)
+        closing = self._closing()
         if closing >= a.urgent_moving_mps:
             need = closing * a.urgent_ttc_s
         else:
             need = min(a.urgent_distance_m, closing * a.urgent_ttc_s)
+        if self.sc.steps_in_at is not None and self._d_in is not None:
+            # Something that steps into the path suddenly can't get "stop"
+            # before the camera can measure its closing speed: a frame of
+            # detection delay, a second detection to make it a track and three
+            # distances for a speed (perception.camera_obstacles).
+            reaction = (self.world.specs.detect_latency_frames + 3) / self.fps
+            need = min(need, self._d_in - closing * reaction)
         return need, closing / self.fps + 0.02
 
     def stop_lateness(self) -> Optional[float]:

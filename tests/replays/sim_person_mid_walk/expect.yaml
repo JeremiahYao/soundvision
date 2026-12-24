@@ -1,0 +1,8 @@
+note: 'Made from the simulator''s approach_person scenario (as the simulator was
+  before PR #14), cut to 1-4 s: the replay starts mid-walk with the person about
+  7 m ahead. The camera track starts at 1.07 s, and the first three distances
+  (7.06, 7.00, 6.42 m in 0.13 s) look like 4.8 m/s closing: main said "stop" at
+  1.2 s. The real "stop" in that walk comes at 6.6 s, outside this cut.'
+say: []
+not_say:
+- stop
