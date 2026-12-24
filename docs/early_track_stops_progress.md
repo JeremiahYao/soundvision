@@ -28,7 +28,7 @@ DO:
 
 - [x] 1. Branch and this file.
 - [x] 2. Reproduce both cases; find the exact rule that says "stop".
-- [ ] 3. Baseline (before): many-seed runs (seeds 1-40, 15 fps and 6.9 fps, all scenarios), --sim all at 4 speeds x 2 configs.
+- [x] 3. Baseline (before): many-seed runs (seeds 1-40, 15 fps and 6.9 fps, all scenarios), --sim all at 4 speeds x 2 configs.
 - [ ] 4. Fix the cause.
 - [ ] 5. After: everything in 3 again, compared; full test suite; regression test.
 - [ ] 6. README/docs, PR "No false stop from new camera tracks" (not merged).
@@ -40,3 +40,58 @@ DO:
   - Case 1, the replay (approach_person recorded with the simulator before PR #14, cut 1-4 s; reproduced on main 1fc703e with both configs): the person track starts at 1.067 s about 7 m ahead. At 1.200 s it has three distance points, 7.06, 7.00, 6.42 m over 0.133 s (the ground-contact distance of a person 7 m away jumps by +-0.6 m from frame to frame). Their slope gives closing 4.78 m/s, ttc 1.41 s: "fast" and under 1.5 s, so "stop". Box growth played no part (looming ttc inf: the box is 17-19 px wide). One frame later the same fit says -2.0 m/s. So: a closing speed measured over too few frames (0.13 s), not a box-size jump.
   - Case 2, person_walking_toward seed 2: the 7.9 m "stop" was on main before PR #14. PR #14 gave the simulator's sensors their own random streams, which changed the camera noise; on main now seed 2 stops at 2.52 m, a real stop. The many-seed baseline (item 3) looks for false stops on main as it is now, with the cause of each.
   - Regression fixture: tests/replays/sim_person_mid_walk (the cut above, 28 kB, no video; expect: never "stop"). tests/test_replays.py replays it with both configs; it fails on main.
+- Item 3 (before = main at 1fc703e). `--sim all` at 19.4/14.9/9.0/6.9 fps and the default, both configs: 38/38 everywhere (the runs recorded for PR #14 on the same code, docs/ultrasonic_readings_progress.md item 3). Many seeds: every scenario x seeds 1-40 (config none), with every "stop" logged with the true distance, the true time left and its cause (source, track age, points and time span of the distance fit, fit closing speed, looming ttc). A "stop" is counted false when nothing is in the walking path, more than 2.5 s really remain, or the scenario forbids "stop"; early when 1.6-2.5 s remain; real otherwise. Per scenario: pass rate, and the first real stop's mean and worst (nearest) true distance and the worst time left.
+
+  At 15 fps:
+
+| Scenario | pass before | real stops before | mean dist | worst dist | worst time left | false | early |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| approach_person | 40/40 | 40 | 1.08 m | 1.00 m | 0.83 s | 1 | 0 |
+| bicycle_fast | 40/40 | 40 | 5.63 m | 4.67 m | 0.93 s | 0 | 0 |
+| glass_door | 40/40 | 40 | 0.78 m | 0.75 m | 0.93 s | 0 | 0 |
+| awning | 40/40 | 40 | 0.79 m | 0.77 m | 0.96 s | 0 | 0 |
+| glass_door_framed | 40/40 | 40 | 0.78 m | 0.75 m | 0.93 s | 0 | 0 |
+| awning_with_pillars | 40/40 | 40 | 0.79 m | 0.77 m | 0.96 s | 0 | 0 |
+| sign_by_lamppost | 40/40 | 40 | 0.79 m | 0.77 m | 0.96 s | 0 | 0 |
+| awning_over_tactile_strip | 40/40 | 40 | 0.79 m | 0.77 m | 0.96 s | 0 | 0 |
+| awning_low | 40/40 | 40 | 0.77 m | 0.77 m | 0.96 s | 0 | 0 |
+| awning_high | 40/40 | 40 | 0.83 m | 0.77 m | 0.96 s | 0 | 0 |
+| sign_narrow | 40/40 | 40 | 0.79 m | 0.77 m | 0.96 s | 0 | 0 |
+| pole_in_path | 40/40 | 40 | 0.79 m | 0.79 m | 0.98 s | 0 | 0 |
+| person_walking_toward | 39/40 | 40 | 2.55 m | 2.40 m | 1.33 s | 1 | 1 |
+| branch_over_path | 40/40 | 40 | 0.79 m | 0.77 m | 0.96 s | 0 | 0 |
+| sign_020 | 40/40 | 40 | 0.79 m | 0.77 m | 0.96 s | 0 | 0 |
+| sign_030 | 40/40 | 40 | 0.79 m | 0.77 m | 0.96 s | 0 | 0 |
+| sign_020_by_lamppost | 40/40 | 40 | 0.79 m | 0.77 m | 0.96 s | 0 | 0 |
+| awning_like_sky | 40/40 | 40 | 0.79 m | 0.77 m | 0.96 s | 0 | 0 |
+| awning_in_shadow | 40/40 | 40 | 0.79 m | 0.77 m | 0.96 s | 0 | 0 |
+
+before: 1520 runs, 1519 passed, 2 false stops, 1 early stops. Scenarios with every run passing and no stop are not listed.
+
+  At 6.9 fps:
+
+| Scenario | pass before | real stops before | mean dist | worst dist | worst time left | false | early |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| approach_person | 40/40 | 40 | 1.05 m | 0.65 m | 0.54 s | 0 | 0 |
+| bicycle_fast | 40/40 | 40 | 5.27 m | 4.58 m | 0.92 s | 0 | 0 |
+| glass_door | 40/40 | 40 | 0.77 m | 0.77 m | 0.96 s | 0 | 0 |
+| awning | 40/40 | 40 | 0.79 m | 0.79 m | 0.99 s | 0 | 0 |
+| glass_door_framed | 40/40 | 40 | 0.77 m | 0.77 m | 0.96 s | 0 | 0 |
+| awning_with_pillars | 40/40 | 40 | 0.79 m | 0.79 m | 0.99 s | 0 | 0 |
+| sign_by_lamppost | 40/40 | 40 | 0.79 m | 0.79 m | 0.99 s | 0 | 0 |
+| awning_over_tactile_strip | 40/40 | 40 | 0.79 m | 0.79 m | 0.99 s | 0 | 0 |
+| awning_low | 40/40 | 40 | 0.71 m | 0.67 m | 0.84 s | 0 | 0 |
+| awning_high | 40/40 | 40 | 0.78 m | 0.67 m | 0.84 s | 0 | 0 |
+| sign_narrow | 40/40 | 40 | 0.79 m | 0.79 m | 0.99 s | 0 | 0 |
+| pole_in_path | 40/40 | 40 | 0.71 m | 0.71 m | 0.89 s | 0 | 0 |
+| person_walking_toward | 40/40 | 39 | 2.51 m | 1.96 m | 1.09 s | 1 | 6 |
+| branch_over_path | 40/40 | 40 | 0.79 m | 0.79 m | 0.99 s | 0 | 0 |
+| sign_020 | 40/40 | 40 | 0.79 m | 0.79 m | 0.99 s | 0 | 0 |
+| sign_030 | 40/40 | 40 | 0.79 m | 0.79 m | 0.99 s | 0 | 0 |
+| sign_020_by_lamppost | 40/40 | 40 | 0.79 m | 0.79 m | 0.99 s | 0 | 0 |
+| awning_like_sky | 40/40 | 40 | 0.79 m | 0.79 m | 0.99 s | 0 | 0 |
+| awning_in_shadow | 40/40 | 40 | 0.79 m | 0.79 m | 0.99 s | 0 | 0 |
+
+before: 1520 runs, 1520 passed, 1 false stops, 6 early stops. Scenarios with every run passing and no stop are not listed.
+
+  The false stops on main: approach_person seed 27 at 15 fps (8.2 m, 6.8 s left: 3 distance points over 0.13 s, fit 5.0 m/s), person_walking_toward seed 27 at 15 fps (7.8 m, 4.3 s left: 4 points over 0.20 s, 5.6 m/s; that run fails), person_walking_toward seed 5 at 6.9 fps (5.9 m, 3.3 s left: 4 points over 0.44 s, 4.3 m/s). All three: the fit closing speed of a track with under 0.5 s of distances. But real bicycle_fast stops also come from 3-4 points over 0.20-0.29 s (the bike is seen from 14 m, but distances are only kept within 9 m), so a history gate alone would make them later: the bike's box has been growing fast for over a second by then, the standing person's hardly at all (diag runs: box height 52.6 -> 65.9 px in 0.2 s for the bike, against growth explained by jitter for the person). The early stops (1.6-2.5 s left) come from established tracks (5-6 points over 0.73 s at 6.9 fps): a different, smaller effect, not this task's.
