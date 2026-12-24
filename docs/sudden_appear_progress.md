@@ -26,7 +26,7 @@ TASK: Add simulator scenarios for something appearing suddenly close, to check t
 ## Checklist
 
 - [x] 1. Branch and this file.
-- [ ] 2. The four scenarios (a)-(d), stop_in_time; distance and time left reported.
+- [x] 2. The four scenarios (a)-(d), stop_in_time; distance and time left reported.
 - [ ] 3. Seeds 1-40 x 4 speeds x 2 configs x min_history 0.5 / 0: mean and worst stop distance and time left; anything more than one frame later or failing explained and fixed.
 - [ ] 4. If anything was fixed: PR #15's 3,040-run comparison again (false stops stay 0). Full test suite, --sim all at 4 speeds x 2 configs.
 - [ ] 5. README/docs, PR "Scenarios: someone appears suddenly" (not merged).
@@ -34,3 +34,17 @@ TASK: Add simulator scenarios for something appearing suddenly close, to check t
 ## Log
 
 - Item 1: branch sudden-appear from early-track-stops at 84a910c (PR #15, not yet merged).
+- Item 2: four scenarios in sim.py (`_sudden_scenarios`, all in STOP_IN_TIME, user walking at 0.8 m/s): a person waits hidden in a doorway on the left (centre 0.95 m from the walking line), steps out sideways at 1.5 m/s from 1.0 s and stops. Each is "in the path" (body within 0.55 m of the walking line, as SimSession._truth counts it) 0.1 s later, at the given distance:
+  - step_out_25: 2.5 m ahead, stands at 0.1 m;
+  - step_out_15: 1.5 m ahead;
+  - step_out_toward: 2.5 m ahead, walking toward the user at 1 m/s from the moment they step out;
+  - step_out_side: 2.5 m ahead, stands 0.5 m left of the walking line (body edge 0.25 m from it).
+  Two additions they needed:
+  - (1) `Scenario.steps_in_at` and a cap in `SimSession.stop_deadline`. For step_out_toward (1.8 m/s together) the rule's own "stop" distance is 1.8 x 1.5 = 2.7 m, before the person even steps out, so the existing STOP_IN_TIME deadline could never be met. For something that steps in suddenly, the deadline is now at most where it is (detect_latency_frames + 3) frames after stepping into the path: a frame of detection delay, a second detection to make a track, three distances for a speed. Scenarios without steps_in_at are unchanged.
+  - (2) Events now change speeds mid-walk. The sensor readings between frames (PR #14's `_rewound`) went back at the current speeds, which assumed events never change them. `SimWorld.step` now keeps the speeds it used, and `_rewound` goes back at those: exact, and for steady motion the same arithmetic as before.
+  Seed 1, 15 fps, config none, with the default camera_stop_min_history_s 0.5:
+  - step_out_25: "stop" at 0.8 m, 1.0 s left (PASS);
+  - step_out_15: 0.8 m, 1.0 s (PASS);
+  - step_out_side: 0.8 m, 1.0 s (PASS);
+  - step_out_toward: 1.4 m, 0.8 s left, at 1.73 s: FAIL, 0.34 m late. With the rule off (0) it is at 1.33 s, 2.1 m away, 1.2 s left: PASS. Six frames later with the rule: item 3.
+  In step_out_side the ultrasonic first sees the person at 2.6 s ("obstacle ahead near"), about 1.2 m away.

@@ -84,6 +84,7 @@ class SimSession:
                              depth=self.depth, ultrasonic=self.ultra, radar=self.radar,
                              read_hw=False)
         self.metrics = Metrics()
+        self._d_in: Optional[float] = None
         self.frame = None
         self.result = None
 
@@ -142,6 +143,9 @@ class SimSession:
 
     def _measure(self, res) -> None:
         d, ttc = self._truth()
+        if (self.sc.steps_in_at is not None and self._d_in is None
+                and self.world.t >= self.sc.steps_in_at - 1e-9 and d is not None):
+            self._d_in = d                 # how far ahead it was when it stepped into the path
         if d is not None:
             m = self.metrics
             m.min_distance = d if m.min_distance is None else min(m.min_distance, d)
@@ -180,6 +184,13 @@ class SimSession:
             need = closing * a.urgent_ttc_s
         else:
             need = min(a.urgent_distance_m, closing * a.urgent_ttc_s)
+        if self.sc.steps_in_at is not None and self._d_in is not None:
+            # Something that steps into the path suddenly can't get "stop"
+            # before the camera can measure its closing speed: a frame of
+            # detection delay, a second detection to make it a track and three
+            # distances for a speed (perception.camera_obstacles).
+            reaction = (self.world.specs.detect_latency_frames + 3) / self.fps
+            need = min(need, self._d_in - closing * reaction)
         return need, closing / self.fps + 0.02
 
     def stop_lateness(self) -> Optional[float]:
