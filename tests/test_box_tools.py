@@ -107,12 +107,12 @@ def _made_up(path, n=3000, fps=15.0, seed=1, **k):
         for tid, (x1, y1, xb, y2) in truth:
             if rng.random() < 0.03 + k["miss"]:
                 continue
-            j = k["jitter"]
-            x1, y1, xb, y2 = (v + rng.uniform(-j, j) for v in (x1, y1, xb, y2))
             if k["top_p"] and rng.random() < k["top_p"]:
                 y1 = y2 - (y2 - y1) * rng.uniform(k["top_lo"], k["top_hi"])
             if k["bottom_p"] and rng.random() < k["bottom_p"]:
                 y2 = y2 + (y2 - y1) * rng.uniform(-k["bottom_max"], k["bottom_max"])
+            j = k["jitter"]
+            x1, y1, xb, y2 = (v + rng.uniform(-j, j) for v in (x1, y1, xb, y2))
             out.append([tid, x1, y1, xb, y2])
         if len(out) == 2 and k["merge"]:
             a, b = (bn.Box(0, 0, *[o[0], "0"] + o[1:]) for o in out)

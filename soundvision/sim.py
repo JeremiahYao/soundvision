@@ -10,6 +10,7 @@ List all: python -m soundvision --sim list
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 import random
 from contextlib import contextmanager
@@ -35,7 +36,17 @@ class SimSpecs:
     p_detect_small: float = 0.3
     p_detect_medium: float = 0.8
     p_detect_large: float = 0.97
-    box_jitter_px: float = 2.0
+    box_jitter_px: float = 2.0         # each box edge moves by up to +- this many px a frame
+    # A messy camera (`--camera messy`, MESSY_CAMERA): the real Pi's boxes jump in
+    # size, flicker and merge. All off for the clean camera. tools/box_noise.py
+    # measures them from a real recording (time_pipeline.py --save-boxes).
+    box_top_jump_p: float = 0.0        # share of frames in which the box top jumps ...
+    box_top_jump_lo: float = 1.0       # ... so that the height becomes lo ...
+    box_top_jump_hi: float = 1.0       # ... to hi times the real height
+    box_bottom_jump_p: float = 0.0     # share of frames in which the bottom edge moves ...
+    box_bottom_jump_max: float = 0.0   # ... by up to this share of the height, up or down
+    box_extra_miss_p: float = 0.0      # share of frames missed on top of the misses above
+    box_merge_p: float = 0.0           # share of frames in which two close boxes come as one
     # A02YYUW: 3-450 cm, about 10 readings/s, accuracy +-(1 cm + 0.3%).
     ultra_period_s: float = 0.1
     ultra_max_m: float = 4.5
@@ -56,8 +67,19 @@ class SimSpecs:
     imu_noise_deg: float = 0.3
 
     @classmethod
-    def from_config(cls, cfg: Config) -> "SimSpecs":
-        return cls(ultra_max_m=cfg.ultrasonic.max_m, radar_range_m=cfg.radar.max_range_m)
+    def from_config(cls, cfg: Config, camera: str = "clean") -> "SimSpecs":
+        sp = cls(ultra_max_m=cfg.ultrasonic.max_m, radar_range_m=cfg.radar.max_range_m)
+        return sp.with_camera(camera)
+
+    def with_camera(self, camera: str) -> "SimSpecs":
+        """The same specs with the clean or the messy camera."""
+        if camera not in CAMERAS:
+            raise ValueError(f"unknown camera {camera!r}: {', '.join(CAMERAS)}")
+        return dataclasses.replace(self, **CAMERAS[camera])
+
+    @property
+    def messy(self) -> bool:
+        return any(getattr(self, k) != v for k, v in CAMERAS["clean"].items())
 
     def describe(self, cfg: Config, cam: CameraModel) -> List[str]:
         return [
@@ -66,12 +88,40 @@ class SimSpecs:
             f"{cfg.mount.camera_height_m:.2f} m high, tilted {cfg.mount.nominal_pitch_deg:.0f} deg down",
             f"Processing: {self.process_fps:.0f} frames/s, detections {self.detect_latency_frames} frame late, "
             f"small objects missed more often",
+            *([f"Messy camera: boxes wobble +-{self.box_jitter_px:g} px; the top jumps in "
+               f"{self.box_top_jump_p:.0%} of frames ({self.box_top_jump_lo:g}-{self.box_top_jump_hi:g} x "
+               f"the height), the bottom moves in {self.box_bottom_jump_p:.0%} (up to "
+               f"{self.box_bottom_jump_max:.0%}); {self.box_extra_miss_p:.0%} more missed; close boxes "
+               f"merge in {self.box_merge_p:.0%}"] if self.messy else []),
             f"Ultrasonic A02YYUW: {cfg.ultrasonic.min_m:.2f}-{self.ultra_max_m:.1f} m, "
             f"{1 / self.ultra_period_s:.0f} readings/s, beam +-{cfg.ultrasonic.half_beam_deg:.0f} deg, ground echoes",
             f"Rear radar HLK-LD2450: {self.radar_range_m:.0f} m, +-{self.radar_half_fov_deg:.0f} deg, "
             f"{1 / self.radar_period_s:.0f} frames/s, +-{self.radar_noise_m * 100:.0f} cm noise",
             f"Tilt sensor MPU-6050: chest bounce while walking, +-{self.imu_noise_deg:.1f} deg noise",
         ]
+
+
+# The camera's box settings. Clean: the simulator as it always was. Messy: the
+# first guesses at the real Pi's boxes (a quick test reproduced the Pi's crash
+# with them), to be replaced by what tools/box_noise.py measures on the Pi.
+CAMERAS = {
+    "clean": dict(box_jitter_px=2.0, box_top_jump_p=0.0, box_top_jump_lo=1.0, box_top_jump_hi=1.0,
+                  box_bottom_jump_p=0.0, box_bottom_jump_max=0.0, box_extra_miss_p=0.0,
+                  box_merge_p=0.0),
+    "messy": dict(box_jitter_px=6.0, box_top_jump_p=0.15, box_top_jump_lo=0.3, box_top_jump_hi=1.3,
+                  box_bottom_jump_p=0.05, box_bottom_jump_max=0.25, box_extra_miss_p=0.10,
+                  box_merge_p=0.05),
+}
+MESSY_CAMERA = CAMERAS["messy"]
+
+
+def _close_boxes(a, b) -> bool:
+    """Overlapping, or closer than half a box width: could come as one box
+    (the same test as tools/box_noise.py)."""
+    aw, ah, bw, bh = a[2] - a[0], a[3] - a[1], b[2] - b[0], b[3] - b[1]
+    gap = max(a[0], b[0]) - min(a[2], b[2])
+    vgap = max(a[1], b[1]) - min(a[3], b[3])
+    return gap < 0.5 * min(aw, bw) and vgap < 0.5 * min(ah, bh)
 
 
 @dataclass
@@ -408,15 +458,50 @@ class SimWorld:
                 p = sp.p_detect_large
             if self.rng.random() > p:
                 continue
+            # (the messy camera's draws only when it is on: the clean camera's
+            # random numbers, and so its results, stay exactly as they were)
+            if sp.box_extra_miss_p > 0.0 and self.rng.random() < sp.box_extra_miss_p:
+                continue
+            # a jump first (the detector finds a different box), then that box wobbles
+            if sp.box_top_jump_p > 0.0 and self.rng.random() < sp.box_top_jump_p:
+                x1, y1, x2, y2 = box
+                k = self.rng.uniform(sp.box_top_jump_lo, sp.box_top_jump_hi)
+                box = (x1, y2 - (y2 - y1) * k, x2, y2)
+            if sp.box_bottom_jump_p > 0.0 and self.rng.random() < sp.box_bottom_jump_p:
+                x1, y1, x2, y2 = box
+                m = sp.box_bottom_jump_max
+                box = (x1, y1, x2, y2 + (y2 - y1) * self.rng.uniform(-m, m))
             j = sp.box_jitter_px
             box = tuple(b + self.rng.uniform(-j, j) for b in box)
             if box[2] - box[0] < 3 or box[3] - box[1] < 3:
                 continue
             out.append(Detection(box=box, score=round(0.5 + 0.45 * p, 2), class_id=o.class_id))
+        if sp.box_merge_p > 0.0 and len(out) > 1:
+            out = self._merged(out)
         self._det_queue.append(out)
         if len(self._det_queue) > sp.detect_latency_frames:
             return self._det_queue.pop(0)
         return []
+
+    def _merged(self, dets: List[Detection]) -> List[Detection]:
+        """Two close boxes come as one now and then (box_merge_p): the box
+        round both, with the bigger one's class and score."""
+        out = list(dets)
+        i = 0
+        while i < len(out):
+            j = i + 1
+            while j < len(out):
+                a, b = out[i], out[j]
+                if _close_boxes(a.box, b.box) and self.rng.random() < self.specs.box_merge_p:
+                    big = a if a.width * a.height >= b.width * b.height else b
+                    box = (min(a.box[0], b.box[0]), min(a.box[1], b.box[1]),
+                           max(a.box[2], b.box[2]), max(a.box[3], b.box[3]))
+                    out[i] = Detection(box=box, score=big.score, class_id=big.class_id)
+                    del out[j]
+                    continue
+                j += 1
+            i += 1
+        return out
 
     @contextmanager
     def _rewound(self, t: float):
