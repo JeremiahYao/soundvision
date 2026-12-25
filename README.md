@@ -392,6 +392,29 @@ python -m soundvision --sim all --fps 12.3
 Scenarios that fail at the real speed but pass at 15 fps show where the Pi is
 too slow to warn in time.
 
+**How messy the real camera's boxes are.** The simulator's boxes are tidy;
+the real detector's jump in size, flicker and merge (that is what crashed the
+Pi on day one). Record them, then measure them:
+
+```bash
+~/soundvision-venv/bin/python tools/time_pipeline.py --save-boxes          # also writes boxes.csv
+python tools/box_noise.py logs/timing/<run>/boxes.csv
+```
+
+`boxes.csv` has a row for every detection (time, frame, track, class, score,
+box). `box_noise.py` says in plain words how much the boxes wobble, how often
+a box's height jumps by more than 25% for a frame and by how much, how often
+a box is seen, missed and seen again, and how often two boxes merge or a
+track changes its number, and prints the matching simulator settings. Record
+a few minutes of walking among people. The simulator's messy camera uses
+guesses for now (`MESSY_CAMERA` in `soundvision/sim.py`): replace them with
+the measured settings.
+
+```bash
+python -m soundvision --sim all --camera messy             # every scenario with messy boxes
+python -m soundvision --sim all --camera messy --seed 3    # other random boxes
+```
+
 ### Without the Pi
 
 ```bash
@@ -399,6 +422,7 @@ pip install -r requirements.txt
 python -m soundvision --sim list           # simulated scenarios, no hardware at all
 python -m soundvision --sim all
 python -m soundvision --sim all --fps 12.3   # at the frame rate measured on the Pi
+python -m soundvision --sim all --camera messy   # boxes that jump, flicker and merge, like the Pi's
 python -m soundvision --sim bicycle_fast --show
 python -m soundvision --laptop             # webcam + Ultralytics YOLO, debug window
 python -m soundvision --video walk.mp4     # a video file
@@ -406,7 +430,8 @@ python -m soundvision --replay recordings/2026-12-16_101500   # a walk recorded 
 python tools/check_hardware.py soak 1 --video walk.mp4        # the Pi checks, with fake sensors
 python tools/check_hardware.py radar 30 --laptop --log radar.csv
 python tools/time_pipeline.py --laptop --video walk.mp4 --seconds 20   # try the timing tool
-python -m pytest                           # 416 tests (the 4 simulator app tests need Tk and a screen)
+python -m pytest                           # 455 tests (the 4 simulator app tests need Tk and a screen)
+python -m pytest -m "not slow"             # without the two slow ones (every scenario x 5 seeds, both cameras)
 python tools/bench_modules.py              # steps and traffic lights on harder cases
 ```
 
@@ -738,7 +763,7 @@ soundvision/
 simulator.py        starts the simulator app (run_simulator.bat / .sh)
 tools/              check_hardware.py, calibrate_camera.py, make_demo.py, bench_modules.py,
                     exit_check_photo.py, sweep_mount.py, radar_report.py, replay_to_test.py,
-                    time_pipeline.py
+                    time_pipeline.py, box_noise.py
 docs/               first-pi-test.md: the first day's checks on the Pi
 casing/             3D-printed casing: STL files to print, STEP, drawing, and the
                     build123d source with fit checks (see casing/README.md)

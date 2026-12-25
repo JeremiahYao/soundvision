@@ -33,3 +33,5 @@ jobs:
         run: python -m soundvision --sim all --config none
       - name: Every simulated scenario, config.yaml
         run: python -m soundvision --sim all --config config.yaml
+      - name: Every simulated scenario, messy camera
+        run: python -m soundvision --sim all --camera messy --config none

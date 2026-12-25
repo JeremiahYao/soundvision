@@ -27,7 +27,7 @@ CONTINUE LOGIC: keep docs/messy_camera_progress.md with each step's status and r
 - [x] 3. Messy camera in the simulator (SimSpecs, --camera messy); clean unchanged.
 - [x] 4. All scenarios, seeds 1-5, clean and messy: fix false stops for people walking past and repeated stops, no stop late; both modes in the tests.
 - [x] 5. Crash-proofing guards + random odd-box test.
-- [ ] 6. Report table, full test count, PR.
+- [x] 6. Report table, full test count, PR.
 
 ## Log
 
@@ -91,3 +91,19 @@ CONTINUE LOGIC: keep docs/messy_camera_progress.md with each step's status and r
   - tests/test_odd_boxes.py: 8 seeds x 1,500 frames of random boxes (0-5 things a frame, about 24,000 boxes): zero height or width, upside down, huge jumps of one edge (x0 to x100), off the picture, 1e12 px away, NaN and inf, a pixel; the same time stamp twice, time going back, gaps of 0.5-3 s; camera pitch 0, 16, 40 and -10 degrees. camera_obstacles and AlertEngine.update must not raise, and every obstacle has finite numbers and ttc >= 0. It found the two NEW negative-distance cases above (both gave ttc < 0, no exception).
   - The guards change no simulated result: seeds 1-5, every scenario, clean and messy, identical before and after them.
   - Full suite: 453 passed, 1 skipped, 2 xfailed.
+- Step 6. The report. Every scenario (42), seeds 1-5, 15 fps; config none and config.yaml give the same numbers. "Day one" = the code before PR #17 (90dc9c4), "main" = bd22394, both with this branch's simulator.
+
+  | | clean, day one | clean, main | clean, now | messy, day one | messy, main | messy, now |
+  |---|---|---|---|---|---|---|
+  | crashes (all scenarios, seeds 1-5) | 0 | 0 | 0 | 0 | 0 | 0 |
+  | crashes (bicycle_fast, seeds 1-200) | 0 | 0 | 0 | 5 | 0 | 0 |
+  | early or false "stop"s | 0 | 0 | 0 | 11 | 11 | 5 |
+  | ... for nobody coming (person_passing, clear_after_person) | 0 | 0 | 0 | 7 | 7 | 0 |
+  | "stop" repeated within 3 s | 0 | 0 | 0 | 4 | 4 | 2 |
+  | late "stop"s | 1 (0.04 m) | 1 (0.04 m) | 1 (0.04 m) | 2 (0.16, 0.01 m) | 2 (0.16, 0.01 m) | 1 (0.16 m) |
+  | a "stop" later than main | | | none | | | none |
+
+  Seeds 1-40, the ten scenarios that matter, messy: early or false 100 -> 25, repeats 42 -> 18, late 10 -> 8, crashes 0 -> 0; 2 runs later than main (see step 4). `--sim all --camera messy` (seed 1): 42/42, now a CI step too.
+  - The remaining late ones: clean step_out_toward seed 2 (0.04 m, as on main) and messy step_out_toward seed 3 (0.16 m, as on main: the detector misses the person for two frames running as they step into the path).
+  - Tests: 455 (453 passed, 1 skipped, 2 xfailed), 41 more than main's 414. README: --save-boxes, box_noise.py, --camera messy and --seed, `pytest -m "not slow"`.
+  - PR opened (not merged).
