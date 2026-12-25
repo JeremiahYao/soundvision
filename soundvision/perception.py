@@ -20,6 +20,13 @@ from .geometry import GroundModel
 from .tracker import Track, fit_slope
 from .types import SPOKEN_LABELS, TRAFFIC_LIGHT_ID, Obstacle, Pose, Scene
 
+# A box-size fit can say contact is already due (0 s): Track.size_ttc_now returns
+# 0.0 when its fitted line is at or below zero at the latest box, e.g. when a
+# small box suddenly becomes a big one. Dividing by that crashed the pipeline on
+# the Pi (ZeroDivisionError in camera_obstacles, 25 Dec 2026). The time to
+# contact stays 0, so the rule still treats it as due now.
+MIN_TTC_S = 0.05
+
 log = logging.getLogger(__name__)
 
 # A camera obstacle and an ultrasonic/depth reading closer than this are the same thing.
@@ -126,13 +133,13 @@ class SceneBuilder:
             if loom < ttc:
                 # growing box: trust the looming estimate (no distance needed)
                 ttc = loom
-                closing = max(closing, fwd / loom)
+                closing = max(closing, fwd / max(loom, MIN_TTC_S))
                 span = tr.widths[-1][0] - tr.widths[0][0]
             grow = self._near_size_ttc(tr, fwd)
             if grow < ttc:
                 # close and its box height growing fast: trust that (see below)
                 ttc = grow
-                closing = max(closing, fwd / grow)
+                closing = max(closing, fwd / max(grow, MIN_TTC_S))
                 span = tr.sizes[-1][0] - tr.sizes[0][0]
             confirmed = self._closing_confirmed(tr, span, fwd)
             will_cross = False
