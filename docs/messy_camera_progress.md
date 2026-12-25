@@ -23,7 +23,7 @@ CONTINUE LOGIC: keep docs/messy_camera_progress.md with each step's status and r
 ## Steps
 
 - [x] 1. Box recorder (time_pipeline --save-boxes -> boxes.csv), tested.
-- [ ] 2. tools/box_noise.py, tested on a made-up boxes.csv.
+- [x] 2. tools/box_noise.py, tested on a made-up boxes.csv.
 - [ ] 3. Messy camera in the simulator (SimSpecs, --camera messy); clean unchanged.
 - [ ] 4. All scenarios, seeds 1-5, clean and messy: fix false stops for people walking past and repeated stops, no stop late; both modes in the tests.
 - [ ] 5. Crash-proofing guards + random odd-box test.
@@ -33,3 +33,10 @@ CONTINUE LOGIC: keep docs/messy_camera_progress.md with each step's status and r
 
 - Started from main at bd22394 (PR #17 merged).
 - Step 1: `python tools/time_pipeline.py --save-boxes` writes boxes.csv in the run folder (`BoxRecorder`, a run_live hook). Columns: t_s (seconds from the first frame), frame, track_id, class_id, label, score, x1, y1, x2, y2 (pixels). One row per detection with the track it was matched to; a frame with no detection gets one row with only t_s and frame, so a missed frame shows. Every frame, warm-up included. tests/test_box_tools.py: 2 tests (a fake detector with a person and a chair that comes every other frame: every frame present, empty rows, one track per object, two rows for a frame with two boxes; no file without the flag). Full suite: 418 passed, 1 skipped, 2 xfailed.
+- Step 2: `python tools/box_noise.py boxes.csv` measures, per track:
+  - (a) Wobble: each side edge against a robust straight line (Theil-Sen) through the 3 frames before and after. Reported as px and as the simulator's `box_jitter_px` (its edges move uniformly up to +-N px; N = 1.98 x the median residual, calibrated by Monte Carlo).
+  - (b) Height jumps: the literal frame-to-frame share of height changes over 25%, plus each frame against the median of its neighbours. A jump is the top edge or the bottom edge, whichever moved more. Only boxes at least 8 x the wobble high are judged (20 x for 8% bottom moves): on a small box the wobble alone changes the height by 25%. The end of the range (`box_top_jump_lo/hi`, `box_bottom_jump_max`) is 2 x the mean beyond the threshold, because the simulator draws evenly; the single most extreme value is pushed out by wobble. The share is corrected for the part of the range that doesn't show as a jump.
+  - (c) Flicker: frames missed between a track's first and last sighting, with gap lengths; `box_extra_miss_p` = that share - 3% (the simulator's own misses of large boxes).
+  - (d) Merges: in frames where two tracks are close (seen before and after, near, neither covering the other), the share where one box covers 60% of the other and the other is missing. ID switches: a track ends and a new one of the same class starts within 15 frames in its place (IoU >= 0.3). ID switches are counted, not a setting.
+  - Prints plain words and a block of SimSpecs settings. On made-up data made messy exactly as the simulator will be (the task's guesses: jitter 6, top 15% at 0.3-1.3x, bottom 5% up to 25%, misses 10%, merges 5%), over seeds 1-5 it finds jitter 6.2-6.3, top 0.137-0.153 at 0.28-0.32 to 1.37-1.43x, bottom 0.044-0.057 up to 0.26-0.28, misses 0.101-0.107, merges 0.027-0.074 (only ~400 close frames). A clean camera (jitter 2, nothing else) gives jitter 2.0 and 0 for the rest.
+  - tests/test_box_tools.py: 6 more (3 seeds messy, clean, plain words, too little data). Full suite: 424 passed, 1 skipped, 2 xfailed.
