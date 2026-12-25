@@ -146,7 +146,10 @@ class Track:
         else:
             f0, l0 = self._smoothed
             if self.history:
-                f0 -= self.closing_speed() * max(0.0, now - self.history[-1][0])
+                # (over at most half a second, and never past the user: after
+                # a gap, or with an odd closing speed, it overshot below zero)
+                dt = min(max(0.0, now - self.history[-1][0]), 0.5)
+                f0 = max(f0 - self.closing_speed() * dt, 0.0)
             if forward > f0 * (1.0 + FARTHER_JUMP) and not self._skipped_farther and len(self.history) >= 2:
                 # One distance much further than expected: a box whose bottom
                 # edge jumped up for a frame. Leave it out of the smoothed

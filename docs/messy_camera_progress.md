@@ -26,7 +26,7 @@ CONTINUE LOGIC: keep docs/messy_camera_progress.md with each step's status and r
 - [x] 2. tools/box_noise.py, tested on a made-up boxes.csv.
 - [x] 3. Messy camera in the simulator (SimSpecs, --camera messy); clean unchanged.
 - [x] 4. All scenarios, seeds 1-5, clean and messy: fix false stops for people walking past and repeated stops, no stop late; both modes in the tests.
-- [ ] 5. Crash-proofing guards + random odd-box test.
+- [x] 5. Crash-proofing guards + random odd-box test.
 - [ ] 6. Report table, full test count, PR.
 
 ## Log
@@ -68,3 +68,26 @@ CONTINUE LOGIC: keep docs/messy_camera_progress.md with each step's status and r
   - The early "stop"s left: someone stepping into the path 2.4 m ahead and standing still, from the track's first three boxes. With the messy camera's 6 px wobble, three boxes can't tell them reliably from someone stepping out and walking at the user (step_out_toward, who needs "stop" at once): waiting for a fourth box would make those late in the clean camera too. For a blind user the early "stop" is the safer mistake.
   - Clean: `--sim all` 42/42 at 15 (default), 19.4 and 6.9 fps, both configs. The clean camera's numbers above are the same as before; its stop times move by a frame at most.
   - Tests: tests/test_jumped_boxes.py (8: each fix alone); tests/test_messy_scenarios.py (2, marked slow, about 2 minutes each: every scenario, seeds 1-5, clean and messy, held to the numbers above: no crash, no forbidden "stop", no "stop" later than before, no more early ones and repeats); tests/conftest.py registers the `slow` mark (CI runs it; `pytest -m "not slow"` leaves it out). tests/test_zero_ttc_crash.py and the messy crash test now say that today's fit leaves the jumped box out (with the day-one fit and no guard, the messy camera still finds the crash). Full suite: 445 passed, 1 skipped, 2 xfailed.
+- Step 5. Every division and log in perception.py, tracker.py and alerts.py, and what keeps it from 0 or a negative:
+
+  | where | what | guard |
+  |---|---|---|
+  | perception camera_obstacles | fwd / closing (ttc) | closing > 0.1 |
+  | perception camera_obstacles | fwd / looming ttc, fwd / box-height ttc | MIN_TTC_S (PR #17) |
+  | perception camera_obstacles | box width / fx | fx is the camera's, > 0 |
+  | perception _track_position | the foot point's distance | NEW: the foot row is clamped to the picture (a row below it is a ray behind the feet: -0.4 to -1.1 m), and a distance that is not finite or not > 0 is no position |
+  | perception camera_obstacles | the whole box | NEW: a box with a coordinate that is not a number, upside down or with no area is skipped |
+  | perception add_size foot | box height x foot distance | NEW: only a finite foot distance > 0 |
+  | perception ultrasonic / depth | d / speed, forward / closing, sqrt | speed > 0, closing > 0.1, a > 0 (already) |
+  | tracker iou | inter / union | union > 0 (already) |
+  | tracker fit_slope, steady_line, median_slope | / n, / var, / dt | >= 3 points, var >= 1e-4, dt > 1e-9 |
+  | tracker steady_sizes | k / median k | k = height (>= 1 px) x foot (> 0), so the median is > 0 |
+  | tracker size_ttc, looming_ttc | log(height), log(width), 1 / slope | heights and widths >= 1 px; slope > 0 |
+  | tracker size_ttc_now, size_closing_speed | / slope, / value now | slope < 0; value <= 0 gives 0 / None. Can't be <= 0 any more with steady_line (the line must pass within 10% of a positive value), MIN_TTC_S stays |
+  | tracker add_position | the smoothed distance moved on by closing x dt | NEW: dt at most 0.5 s and never below 0 m (after a 3 s gap it went to -0.2 m and ttc < 0) |
+  | tracker matching | dist / size | size >= 1 px |
+  | alerts | / (urgent_moving - blend_from), / span, / 5 | checked > first, span >= 0.1, constant |
+
+  - tests/test_odd_boxes.py: 8 seeds x 1,500 frames of random boxes (0-5 things a frame, about 24,000 boxes): zero height or width, upside down, huge jumps of one edge (x0 to x100), off the picture, 1e12 px away, NaN and inf, a pixel; the same time stamp twice, time going back, gaps of 0.5-3 s; camera pitch 0, 16, 40 and -10 degrees. camera_obstacles and AlertEngine.update must not raise, and every obstacle has finite numbers and ttc >= 0. It found the two NEW negative-distance cases above (both gave ttc < 0, no exception).
+  - The guards change no simulated result: seeds 1-5, every scenario, clean and messy, identical before and after them.
+  - Full suite: 453 passed, 1 skipped, 2 xfailed.

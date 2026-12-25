@@ -75,8 +75,10 @@ class SceneBuilder:
             pos = depth_pipe.box_distance(depth, tr.det, (self.H, self.W), self.ground)
             if pos is not None and pos[0] > 0.2:
                 return pos[0], pos[1], False
-        fwd, lat, ok = self.ground.ground_point(cu, y2)
-        if not bool(ok):
+        # Feet below the picture: the bottom row is as far as they can be (a
+        # row below it is a ray that meets the ground behind them, < 0 m).
+        fwd, lat, ok = self.ground.ground_point(cu, min(y2, self.H - 1.0))
+        if not bool(ok) or not math.isfinite(float(fwd)) or float(fwd) <= 0.0:
             return None
         return float(fwd), float(lat), bool(cut_off)
 
@@ -102,11 +104,14 @@ class SceneBuilder:
             if tr.class_id == TRAFFIC_LIGHT_ID or tr.class_id not in SPOKEN_LABELS:
                 continue
             bx1, by1, bx2, by2 = tr.det.box
+            if not all(math.isfinite(v) for v in tr.det.box) or bx2 <= bx1 or by2 <= by1:
+                continue          # a broken box (NaN, upside down, no area): nothing to measure
             if by1 <= 3 or by2 >= self.H - 3:
                 tr.clear_sizes()          # cut off at the top or bottom: not its size
             else:
                 foot, _, ok = self.ground.ground_point((bx1 + bx2) / 2.0, by2)
-                tr.add_size(now, by2 - by1, float(foot) if bool(ok) else None)
+                foot = float(foot)
+                tr.add_size(now, by2 - by1, foot if bool(ok) and math.isfinite(foot) else None)
             if tr.hits < 2:
                 continue  # ignore one-frame flickers
             pos = self._track_position(tr, depth, depth_pipe)
