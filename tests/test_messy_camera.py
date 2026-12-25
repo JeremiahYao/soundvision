@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+import soundvision.perception as perception
+import soundvision.tracker as tracker
 from soundvision.config import Config, load_config
 from soundvision.geometry import CameraModel
 from soundvision.sim import CAMERAS, MESSY_CAMERA, Scenario, SimObject, SimSpecs, SimWorld, scenarios
@@ -161,15 +163,35 @@ def _bike(seed):
     return s
 
 
+def _old_size_ttc_now(self, window_s=0.8):
+    """Track.size_ttc_now as it was on the Pi on day one: an ordinary
+    least-squares line through 1 / height of every box."""
+    if not self.sizes:
+        return float("inf")
+    t_end = self.sizes[-1][0]
+    pts = [(t, 1.0 / h) for t, h in self.sizes if t_end - t <= window_s and h > 0]
+    slope = tracker.fit_slope(pts)
+    if slope is None or slope >= 0.0:
+        return float("inf")
+    n = len(pts)
+    now_v = sum(v for _, v in pts) / n + slope * (t_end - sum(t for t, _ in pts) / n)
+    return 0.0 if now_v <= 0.0 else now_v / -slope
+
+
 def test_the_messy_camera_finds_the_pi_crash_that_the_clean_one_never_did(monkeypatch):
-    """Day one on the Pi: ZeroDivisionError in camera_obstacles from a box that
-    became much bigger in one frame. With PR #17's guard switched off, the
-    messy camera finds it (bicycle_fast, seed 6 at 15 fps; 5 of seeds 1-200); with it, no crash."""
-    import soundvision.perception as perception
-    _bike(6)                                          # the guard: no crash
+    """Day one on the Pi: ZeroDivisionError in camera_obstacles, from a box
+    much smaller than the next ones. With the code of that day (the old box
+    height fit, without PR #17's guard), the messy camera finds it in
+    bicycle_fast (seeds 6, 87, 111, 127, 136 of 1-200 at 15 fps); the clean
+    camera never did. Today it can't happen twice over: the guard, and the
+    fit that leaves jumped boxes out."""
     monkeypatch.setattr(perception, "MIN_TTC_S", 0.0)
+    _bike(6)                                          # today's fit alone: no crash
+    monkeypatch.setattr(tracker.Track, "size_ttc_now", _old_size_ttc_now)
     with pytest.raises(ZeroDivisionError):
-        _bike(6)
+        _bike(6)                                      # the code of that day
+    monkeypatch.setattr(perception, "MIN_TTC_S", 0.05)
+    _bike(6)                                          # with PR #17's guard: no crash
 
 
 def test_the_command_line_takes_the_camera_and_a_seed(capsys):

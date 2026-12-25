@@ -473,6 +473,12 @@ class SimWorld:
                 box = (x1, y1, x2, y2 + (y2 - y1) * self.rng.uniform(-m, m))
             j = sp.box_jitter_px
             box = tuple(b + self.rng.uniform(-j, j) for b in box)
+            if sp.messy:
+                # a real detector's boxes stay inside the picture (the clean
+                # camera's don't, by up to the wobble, as they always did)
+                W, H = self.cam.width - 1.0, self.cam.height - 1.0
+                box = (min(max(box[0], 0.0), W), min(max(box[1], 0.0), H),
+                       min(max(box[2], 0.0), W), min(max(box[3], 0.0), H))
             if box[2] - box[0] < 3 or box[3] - box[1] < 3:
                 continue
             out.append(Detection(box=box, score=round(0.5 + 0.45 * p, 2), class_id=o.class_id))

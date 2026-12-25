@@ -25,7 +25,7 @@ CONTINUE LOGIC: keep docs/messy_camera_progress.md with each step's status and r
 - [x] 1. Box recorder (time_pipeline --save-boxes -> boxes.csv), tested.
 - [x] 2. tools/box_noise.py, tested on a made-up boxes.csv.
 - [x] 3. Messy camera in the simulator (SimSpecs, --camera messy); clean unchanged.
-- [ ] 4. All scenarios, seeds 1-5, clean and messy: fix false stops for people walking past and repeated stops, no stop late; both modes in the tests.
+- [x] 4. All scenarios, seeds 1-5, clean and messy: fix false stops for people walking past and repeated stops, no stop late; both modes in the tests.
 - [ ] 5. Crash-proofing guards + random odd-box test.
 - [ ] 6. Report table, full test count, PR.
 
@@ -44,3 +44,27 @@ CONTINUE LOGIC: keep docs/messy_camera_progress.md with each step's status and r
   - Clean unchanged: `--sim all` at 19.4 and 6.9 fps and the default, both configs, is identical to PR #16's line for line (6 runs, 42/42).
   - The crash: with the code before PR #17's guard (90dc9c4 plus this simulator), messy bicycle_fast crashes with the Pi's ZeroDivisionError (camera_obstacles, `fwd / grow`) in 20 of 800 runs (seeds 1-200 x 19.4/15/9/6.9 fps; at 15 fps seeds 6, 87, 111, 127, 136). Main with the guard: 0 of 800. The clean camera, even without the guard: 0 of 400.
   - tests/test_messy_camera.py: 10 tests (settings; each effect alone; box_noise measures the simulated messy camera through the real tracker; with the guard switched off, messy bicycle_fast seed 6 raises ZeroDivisionError, with it, it doesn't; command line). Full suite: 434 passed, 1 skipped, 2 xfailed.
+- Step 4. "Before" = main's perception, tracker and alerts with this branch's simulator; "after" = this branch. Every scenario, seeds 1-5, 15 fps; config none and config.yaml gave the same numbers.
+
+  | seeds 1-5, 42 scenarios | clean before | clean after | messy before | messy after |
+  |---|---|---|---|---|
+  | crashes | 0 | 0 | 0 | 0 |
+  | early or false "stop"s (true ttc > 2.5 s, nothing there, or forbidden) | 0 | 0 | 11 | 5 |
+  | ... of them for nobody coming (person_passing, clear_after_person) | 0 | 0 | 7 | 0 |
+  | "stop" repeated within 3 s | 0 | 0 | 4 | 2 |
+  | late "stop"s | 1 (0.04 m) | 1 (0.04 m, the same) | 2 (0.16, 0.01 m) | 1 (0.16 m, the same) |
+  | a "stop" later than before | | none | | none |
+
+  More seeds (1-40) on the scenarios that matter (person_passing, clear_after_person, approach_person, person_walking_toward, person_stationary, bicycle_fast, step_out_25/15/side/toward; messy): early or false 100 -> 25, repeats 42 -> 18, late 10 -> 8, crashes 0 -> 0. Two runs are later than before (step_out_toward seed 12: in time by 0.20 m -> 0.04 m late; seed 40: 0.20 m in time -> 0.16 m late): there the old "stop" was in time only because a jumped box happened to look like a fast approach (seed 40: two of the track's first three boxes had jumped, so nothing can tell which box is right).
+  - What was wrong, and the fixes (soundvision/tracker.py, perception.py):
+    1. Size from the box height (Track.size_ttc_now, the "close and coming fast" estimate within 2.7 m) was a least-squares line through every box: one box whose top jumped made a person standing 2.2 m ahead "contact in 0.8 s". Now: a robust line (`steady_line`: the median of all slopes, then least squares through the boxes within 10% of it), and first the boxes whose top jumped are left out (`Track.steady_sizes`): height x the distance of the box's bottom edge is the same for every box of something rigid (462 for an adult in the simulator, from 6 m to 1.2 m), and a jumped top changes the height but not the bottom.
+    2. The closing speed from the foot point was a least-squares line; now the median of the speeds between every two distances (Theil-Sen, `median_slope`), which one bottom-edge jump can't move far. (Least squares gave 5 fewer early "stop"s over 40 seeds but 3 more late ones, so the median stays: late is the dangerous one.)
+    3. The closing speed is the mean of the foot point's and the box height's (`Track.size_closing_speed`), when the box is at least 15% of the picture high (96 px: a person within about 4.8 m): a person standing 2.6-4 m ahead of someone walking at 1.2 m/s read 1.9-3.2 m/s from the foot point alone. Close up, the height-only estimate still wins when it is sooner, so this can't delay a "stop" there. (On smaller, far boxes the height wobbles too much: at 6 m it said 10 m/s.)
+    4. The smoothed distance lagged a steady approach by a frame (alpha 0.5): it now first moves on by the closing speed (`Track.add_position`), and one distance more than 25% further than expected (a bottom edge that jumped up) is left out of it, never two in a row and never a closer one. This made the "stop" at urgent_distance_m on time again (step_out_side was 1.3 cm late in 7 of 40 seeds).
+    5. Tracker matching: a box with one edge jumped (same sides, same bottom or top) still matches its track, and so does a box that matches the box before the jumped one (`Tracker.update`). A lost track starts again with no history (step_out_side seed 19).
+    - Tried and dropped: requiring the foot point to agree with the box height (it lags for someone stepping out, and once the jumped boxes were left out it changed nothing).
+    - Simulator: messy boxes are clipped to the picture, as a real detector's are (one had y1 = -37). The clean camera is untouched.
+  - Repeats: each remaining one follows an early "stop" for someone who did step into the path 2.2-2.4 m ahead (step_out_25 and step_out_side, seed 2); the simulated user doesn't stop, and the ultrasonic "stop" 2.5 s later at 0.3 m is the second. A second "stop" that close is right if the user didn't stop, so the cooldown was not lengthened.
+  - The early "stop"s left: someone stepping into the path 2.4 m ahead and standing still, from the track's first three boxes. With the messy camera's 6 px wobble, three boxes can't tell them reliably from someone stepping out and walking at the user (step_out_toward, who needs "stop" at once): waiting for a fourth box would make those late in the clean camera too. For a blind user the early "stop" is the safer mistake.
+  - Clean: `--sim all` 42/42 at 15 (default), 19.4 and 6.9 fps, both configs. The clean camera's numbers above are the same as before; its stop times move by a frame at most.
+  - Tests: tests/test_jumped_boxes.py (8: each fix alone); tests/test_messy_scenarios.py (2, marked slow, about 2 minutes each: every scenario, seeds 1-5, clean and messy, held to the numbers above: no crash, no forbidden "stop", no "stop" later than before, no more early ones and repeats); tests/conftest.py registers the `slow` mark (CI runs it; `pytest -m "not slow"` leaves it out). tests/test_zero_ttc_crash.py and the messy crash test now say that today's fit leaves the jumped box out (with the day-one fit and no guard, the messy camera still finds the crash). Full suite: 445 passed, 1 skipped, 2 xfailed.
