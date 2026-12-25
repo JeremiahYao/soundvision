@@ -22,7 +22,7 @@ CONTINUE LOGIC: keep docs/messy_camera_progress.md with each step's status and r
 
 ## Steps
 
-- [ ] 1. Box recorder (time_pipeline --save-boxes -> boxes.csv), tested.
+- [x] 1. Box recorder (time_pipeline --save-boxes -> boxes.csv), tested.
 - [ ] 2. tools/box_noise.py, tested on a made-up boxes.csv.
 - [ ] 3. Messy camera in the simulator (SimSpecs, --camera messy); clean unchanged.
 - [ ] 4. All scenarios, seeds 1-5, clean and messy: fix false stops for people walking past and repeated stops, no stop late; both modes in the tests.
@@ -32,3 +32,4 @@ CONTINUE LOGIC: keep docs/messy_camera_progress.md with each step's status and r
 ## Log
 
 - Started from main at bd22394 (PR #17 merged).
+- Step 1: `python tools/time_pipeline.py --save-boxes` writes boxes.csv in the run folder (`BoxRecorder`, a run_live hook). Columns: t_s (seconds from the first frame), frame, track_id, class_id, label, score, x1, y1, x2, y2 (pixels). One row per detection with the track it was matched to; a frame with no detection gets one row with only t_s and frame, so a missed frame shows. Every frame, warm-up included. tests/test_box_tools.py: 2 tests (a fake detector with a person and a chair that comes every other frame: every frame present, empty rows, one track per object, two rows for a frame with two boxes; no file without the flag). Full suite: 418 passed, 1 skipped, 2 xfailed.

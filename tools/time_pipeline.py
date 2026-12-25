@@ -10,6 +10,7 @@ C++ rewrite could make SoundVision faster:
     python tools/time_pipeline.py --video walk.mp4 --video-fps 19.4   ... at the Pi's camera pace
     python tools/time_pipeline.py --compare A.csv B.csv   two runs side by side
     python tools/time_pipeline.py --laptop --seconds 20   no Pi (webcam, fake sensors)
+    python tools/time_pipeline.py --save-boxes            also write boxes.csv (for tools/box_noise.py)
 
 Stop the SoundVision service first (sudo systemctl stop soundvision): only
 one program can use the camera and the AI chip.
@@ -17,6 +18,13 @@ one program can use the camera and the AI chip.
 Each run writes a folder under --out (default logs/timing/) with frames.csv
 (one row per frame, all times in milliseconds), summary.md and
 config_used.json. The first 30 frames are left out (warm-up).
+
+With --save-boxes it also writes boxes.csv: one row for every detection, with
+the track it was matched to (t_s, frame, track_id, class_id, label, score,
+x1, y1, x2, y2; times in seconds from the first frame, boxes in pixels), and
+one row with only t_s and frame for a frame with no detection, so that a
+missed frame shows. Every frame is in it, the warm-up ones too.
+tools/box_noise.py reads it and says how messy the camera's boxes are.
 
 With --video every frame of the file is processed in order, as fast as the
 pipeline can (the file is played again from the start until --seconds is
@@ -453,6 +461,48 @@ class StopAfter:
         self.background_ms = list(getattr(patterns, "check_ms", []))
 
 
+BOX_COLUMNS = ["t_s", "frame", "track_id", "class_id", "label", "score", "x1", "y1", "x2", "y2"]
+
+
+class BoxRecorder:
+    """run_live hook for --save-boxes: every detection of every frame and the
+    track it was matched to, to boxes.csv."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._f = open(self.path, "w", newline="")
+        self._w = csv.writer(self._f)
+        self._w.writerow(BOX_COLUMNS)
+        self.t0: Optional[float] = None
+        self.rows = 0
+
+    def on_start(self, live) -> None:
+        pass
+
+    def on_step(self, live, frame, res, now) -> None:
+        if res is None or frame is None:
+            return
+        if self.t0 is None:
+            self.t0 = now
+        t = f"{now - self.t0:.4f}"
+        n = getattr(getattr(live, "pipe", None), "frame_no", "")
+        owner = {id(tr.det): tr.id for tr in res.tracks}
+        if not res.detections:
+            self._w.writerow([t, n] + [""] * (len(BOX_COLUMNS) - 2))
+        for d in res.detections:
+            x1, y1, x2, y2 = d.box
+            self._w.writerow([t, n, owner.get(id(d), ""), d.class_id, d.label, f"{d.score:.3f}",
+                              f"{x1:.1f}", f"{y1:.1f}", f"{x2:.1f}", f"{y2:.1f}"])
+            self.rows += 1
+
+    def on_stop(self, live) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if not self._f.closed:
+            self._f.close()
+
+
 def measured_words(measured: float, asked: float, whole: float) -> str:
     """The measured time for the summary; says so when the run ended early,
     so the per-minute alert rates (worked out from the measured time) are
@@ -596,6 +646,10 @@ def run(args, audio=None, detector=None) -> Path:
     info: Dict[str, object] = run_details()
     sink = CsvRows(folder / "frames.csv")
     stopper = StopAfter(args.seconds, sink)
+    hooks = [stopper]
+    boxes = BoxRecorder(folder / "boxes.csv") if args.save_boxes else None
+    if boxes is not None:
+        hooks.append(boxes)
     camera = (EveryFrameVideo(args.video, (cfg.camera.width, cfg.camera.height), fps=args.video_fps)
               if args.video else None)
     print(f"Timing the pipeline for {args.seconds:g} s after {WARMUP_FRAMES} warm-up frames "
@@ -604,11 +658,13 @@ def run(args, audio=None, detector=None) -> Path:
     t_start = time.monotonic()
     timing.TIMER.start(keep_rows=False, on_row=sink)
     try:
-        code = run_live(cfg, hooks=[stopper], max_seconds=args.seconds + 300.0,
+        code = run_live(cfg, hooks=hooks, max_seconds=args.seconds + 300.0,
                         fake_sensors=args.laptop, detector=detector, audio=audio, camera=camera)
     finally:
         timing.TIMER.stop()
         sink.close()
+        if boxes is not None:
+            boxes.close()
     duration = time.monotonic() - t_start
     if stopper.no_frames:
         print("No camera frames came in 60 s: is the camera connected, and the SoundVision "
@@ -646,6 +702,9 @@ def run(args, audio=None, detector=None) -> Path:
     (folder / "summary.md").write_text(text)
     print(text)
     print(f"\nSaved {folder / 'frames.csv'}, {folder / 'alerts.csv'} and {folder / 'summary.md'}")
+    if boxes is not None:
+        print(f"Saved {folder / 'boxes.csv'} ({boxes.rows} boxes): python tools/box_noise.py "
+              f"{folder / 'boxes.csv'}")
     return folder
 
 
@@ -662,6 +721,8 @@ def parse_args(argv=None):
     ap.add_argument("--out", default="logs/timing/", help="folder for the results (default logs/timing/)")
     ap.add_argument("--config", default="config.yaml", help="settings file ('none' for the defaults)")
     ap.add_argument("--compare", nargs=2, metavar=("A.csv", "B.csv"), help="show two runs side by side")
+    ap.add_argument("--save-boxes", action="store_true",
+                    help="also write boxes.csv: every detection and its track (for tools/box_noise.py)")
     ap.add_argument("--verbose", action="store_true", help="also show libcamera's INFO and WARN lines")
     return ap.parse_args(argv)
 
