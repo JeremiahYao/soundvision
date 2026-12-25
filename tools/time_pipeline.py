@@ -410,6 +410,7 @@ class StopAfter:
         self.sink = sink
         self.no_frames_s = no_frames_s
         self.t0: Optional[float] = None
+        self.t_last: Optional[float] = None      # the last frame after warm-up
         self.first: Optional[float] = None
         self.done = False
         self.no_frames = False
@@ -431,16 +432,35 @@ class StopAfter:
             return
         if self.t0 is None and self.sink.rows:
             self.t0 = time.monotonic()
+        if self.t0 is not None:
+            self.t_last = time.monotonic()
         if self.t0 is not None and res is not None:
             t = time.monotonic() - self.t0
             self.alerts += [(t, a.priority.name, a.key, a.text) for a in res.alerts]
         if self.t0 is not None and time.monotonic() - self.t0 >= self.seconds:
             self.done = True
 
+    def measured_s(self) -> float:
+        """Seconds actually measured after warm-up: less than --seconds when
+        the run ended early (a crash, Ctrl+C)."""
+        if self.t0 is None or self.t_last is None:
+            return 0.0
+        return min(self.seconds, self.t_last - self.t0)
+
     def on_stop(self, live) -> None:
         # the steps/zebra check runs beside the main loop: its own times
         patterns = getattr(getattr(live, "pipe", None), "patterns", None)
         self.background_ms = list(getattr(patterns, "check_ms", []))
+
+
+def measured_words(measured: float, asked: float, whole: float) -> str:
+    """The measured time for the summary; says so when the run ended early,
+    so the per-minute alert rates (worked out from the measured time) are
+    read right."""
+    if measured < asked - 1.0:
+        return (f"{measured:.0f} of the {asked:g} asked: THE RUN ENDED EARLY (crash or Ctrl+C); "
+                f"whole run {whole:.0f} s, incl. start-up and warm-up")
+    return f"{asked:g} (whole run {whole:.0f} s, incl. start-up and warm-up)"
 
 
 REPEAT_WINDOW_S = 10.0
@@ -609,7 +629,7 @@ def run(args, audio=None, detector=None) -> Path:
         "frame_size": f"{cfg.camera.width} x {cfg.camera.height}",
         "light_zoom": cfg.modules.light_zoom,
         "config": f"{args.config} with overrides {json.dumps(overrides)}; everything in config_used.json",
-        "measured_seconds": f"{args.seconds:g} (whole run {duration:.0f} s, incl. start-up and warm-up)",
+        "measured_seconds": measured_words(stopper.measured_s(), args.seconds, duration),
         "command": "python tools/time_pipeline.py " + " ".join(sys.argv[1:]) if sys.argv[0].endswith("time_pipeline.py") else "(from a test)",
         "exit_code": code,
     })
@@ -617,7 +637,7 @@ def run(args, audio=None, detector=None) -> Path:
                             camera_fps=(args.video_fps if args.video else cfg.camera.fps),
                             video_note=cfg.camera.fps if args.video and not args.video_fps else None,
                             background=background_line(stopper.background_ms),
-                            alerts=alert_lines(stopper.alerts, args.seconds))
+                            alerts=alert_lines(stopper.alerts, stopper.measured_s()))
     with open(folder / "alerts.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["t_s", "priority", "type", "key", "text"])

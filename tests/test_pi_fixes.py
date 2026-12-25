@@ -849,3 +849,19 @@ def test_verbose_flag_in_the_app_and_the_tools(monkeypatch):
     monkeypatch.setattr(ch, "check_system", lambda: True)
     ch.main(["system", "--verbose", "--config", "none"])
     assert capture._libcamera_verbose is True
+
+
+# --- a run that ends early: the rates use the time actually measured ------------------------
+
+def test_a_run_that_ends_early_reports_the_time_measured():
+    import time_pipeline as tp
+    st = tp.StopAfter(180.0, tp.CsvRows.__new__(tp.CsvRows))
+    st.t0, st.t_last = 100.0, 160.0                # stopped 60 s in
+    assert st.measured_s() == 60.0
+    st.t_last = 400.0                              # a full run never counts past --seconds
+    assert st.measured_s() == 180.0
+    assert "ENDED EARLY" in tp.measured_words(60.0, 180.0, 75.0)
+    assert "ENDED EARLY" not in tp.measured_words(180.0, 180.0, 195.0)
+    # 30 alerts in 60 s measured is 30 a minute, not 10
+    alerts = [(float(i), "WARNING", f"warn:camera:obstacle:{i}", "pole ahead") for i in range(30)]
+    assert "30.0 per minute" in "\n".join(tp.alert_lines(alerts, 60.0))
