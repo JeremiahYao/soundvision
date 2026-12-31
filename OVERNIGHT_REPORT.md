@@ -277,13 +277,12 @@ sound comes out.
 
 - Branch `overnight/reliability-2026-12-31`, based on `d71f181`. Commits:
   - `8dbc0e4`: the four fixes and `tests/test_reliability_faults.py`;
-  - the commit after it: this report.
-- **Push: not done.** GitHub refused it (HTTP 403: "Claude doesn't have
-  GitHub access to JeremiahYao/soundvision for your organization"). That was
-  4 tries with backoff, plus one more after re-attaching the repository. The
-  commits exist only in this cloud session's container. They are lost if the
-  container is reclaimed before access is fixed and the branch is pushed.
-  CI has not run on them.
+  - `71bf1b3`: this report;
+  - the commit after it: this push status.
+- **Push: done** once GitHub access was fixed. The first pushes were
+  refused with HTTP 403 ("Claude doesn't have GitHub access to
+  JeremiahYao/soundvision for your organization"). The branch is at
+  `origin/overnight/reliability-2026-12-31`. CI: see the branch's runs on GitHub.
 - No pull request was opened, nothing was merged, and no force-push was made.
 
 ## 13. Recommended human review
