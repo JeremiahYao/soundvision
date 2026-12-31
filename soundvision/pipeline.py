@@ -178,10 +178,11 @@ class Pipeline:
                 log.warning("depth failed: %s", exc)
 
         with T.stage("sensors"):
-            us_m, us_ok, us_t, us_earlier = None, False, None, []
+            us_m, us_ok, us_t, us_earlier, us_close = None, False, None, [], False
             if self.ultrasonic is not None:
                 us_t = self.ultrasonic.reading_time()
                 us_ok = self.ultrasonic.is_working(now)
+                us_close = self.ultrasonic.too_close(now)
                 us_angle = pose.pitch_rad
                 us_h = self.cfg.mount.camera_height_m
                 us_m = self.ultrasonic.obstacle_distance(now, us_angle, us_h)
@@ -196,7 +197,8 @@ class Pipeline:
         with T.stage("scene"):
             self.builder.frame = frame
             scene = self.builder.build(now, pose, tracks, depth_res, self.depth, us_m, us_ok, radar_obs,
-                                       ultrasonic_t=us_t, ultrasonic_earlier=us_earlier)
+                                       ultrasonic_t=us_t, ultrasonic_earlier=us_earlier,
+                                       ultrasonic_too_close=us_close)
 
         events = []
         if frame is not None:
@@ -309,11 +311,26 @@ class Pipeline:
             return
         import time as _t
         stamp = _t.strftime("%Y-%m-%d %H:%M:%S")
-        self._alert_log.write(f"{stamp}\t{now:.2f}\t{alert.priority.name}\t{alert.text}\n")
-        self._alert_log.flush()
+        try:
+            self._alert_log.write(f"{stamp}\t{now:.2f}\t{alert.priority.name}\t{alert.text}\n")
+            self._alert_log.flush()
+        except (OSError, ValueError) as exc:
+            # A full or failing SD card must not stop the warnings: without
+            # this the error ended the main loop ("pipeline crashed") and the
+            # restarted service crashed again at its first alert.
+            log.warning("cannot write alert log (%s): alert log switched off", exc)
+            log_file, self._alert_log = self._alert_log, None
+            try:
+                log_file.close()
+            except (OSError, ValueError):
+                pass
 
     def close(self) -> None:
         if self.patterns is not None:
             self._close_patterns()
         if self._alert_log is not None:
-            self._alert_log.close()
+            try:
+                self._alert_log.close()
+            except (OSError, ValueError) as exc:
+                log.warning("cannot close alert log: %s", exc)
+            self._alert_log = None

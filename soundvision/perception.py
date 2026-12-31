@@ -476,12 +476,15 @@ class SceneBuilder:
               ultrasonic_m: Optional[float], ultrasonic_working: bool,
               radar_obstacles: Sequence[Obstacle],
               ultrasonic_t: Optional[float] = None,
-              ultrasonic_earlier: Sequence[Tuple[float, Optional[float]]] = ()) -> Scene:
+              ultrasonic_earlier: Sequence[Tuple[float, Optional[float]]] = (),
+              ultrasonic_too_close: bool = False) -> Scene:
         """ultrasonic_earlier: (time, metres or None) of the readings that came
         since the previous frame before the newest one (ultrasonic_m at
         ultrasonic_t). Each goes through the same tracking at its own time, as
         if a frame had come then, so the distance history and the closing speed
-        get every reading: below 10 fps the sensor sends more than one a frame."""
+        get every reading: below 10 fps the sensor sends more than one a frame.
+        ultrasonic_too_close: the newest reading is nearer than ultrasonic.min_m
+        (Ultrasonic.too_close): something is right in front, so never "path clear"."""
         obstacles = self.camera_obstacles(tracks, now, depth, depth_pipe)
         depth_ok = depth is not None and depth.valid
         self._frame_t = now
@@ -533,7 +536,7 @@ class SceneBuilder:
                          if o.in_corridor and not o.behind and o.forward_m < clear_range]
         # "Path clear" needs a sensor that can see things YOLO doesn't know about.
         can_vouch = depth_ok or ultrasonic_working
-        clear_confident = can_vouch and not corridor_hits
+        clear_confident = can_vouch and not corridor_hits and not ultrasonic_too_close
         if depth_ok and depth.corridor_clear_to_m < clear_range:
             clear_confident = False
         return Scene(timestamp=now, obstacles=obstacles, free_sides=free,
