@@ -25,14 +25,17 @@ def _foot_box(g, fwd, height_px, width_m=0.5):
     return (float(u[0]), y_foot - height_px, float(u[1]), y_foot)
 
 
-def test_box_height_jump_gives_zero_ttc_without_crashing():
+def test_box_height_jump_gives_zero_ttc_without_crashing(monkeypatch):
+    """The box height jumps 40 -> 320 -> 330 px over three frames, 2 m ahead
+    (within the 2.7 m where the box-height estimate is used): an ordinary
+    straight line through 1 / height is below zero at the latest box, and
+    Track.size_ttc_now said 0.0. (Today's fit leaves the jumped box out, see
+    below, and can't say 0.0 any more; the guard, perception.MIN_TTC_S, stays
+    for whatever else might.)"""
+    monkeypatch.setattr(Track, "size_ttc_now", lambda self, window_s=0.8: 0.0)
     b, g, cfg = _builder()
     tr = None
     out = None
-    # 2 m ahead (within the 2.7 m where the box-height estimate is used); the
-    # box height jumps 40 -> 320 -> 330 px over three frames (the foot is
-    # at y = 403 px, so the box stays inside the picture), so the straight
-    # line through 1 / height is below zero at the latest box.
     for k, h in enumerate([40.0, 320.0, 330.0]):
         now = k / 15
         det = Detection(_foot_box(g, 2.0, h), 0.9, 0)
@@ -41,7 +44,27 @@ def test_box_height_jump_gives_zero_ttc_without_crashing():
         else:
             tr.update(det, now)
         out = b.camera_obstacles([tr], now)      # used to raise ZeroDivisionError
-    assert tr.size_ttc_now() == 0.0              # the case that crashed
+    assert out
     for o in out:
         assert o.ttc_s >= 0.0
         assert math.isfinite(o.closing_mps)
+
+
+def test_the_jumped_box_is_now_left_out():
+    """The same boxes with their distances, as camera_obstacles sees them:
+    the 40 px box's height x distance is an eighth of the others', so it is
+    left out (Track.steady_sizes), and there is no estimate, nor a crash."""
+    b, g, cfg = _builder()
+    tr = None
+    for k, h in enumerate([40.0, 320.0, 330.0]):
+        now = k / 15
+        det = Detection(_foot_box(g, 2.0, h), 0.9, 0)
+        if tr is None:
+            tr = Track(1, det, now)
+        else:
+            tr.update(det, now)
+        out = b.camera_obstacles([tr], now)
+    assert [round(h) for _, h in tr.steady_sizes()] == [320, 330]
+    assert tr.size_ttc_now() == float("inf")
+    for o in out:
+        assert o.ttc_s >= 0.0 and math.isfinite(o.closing_mps)

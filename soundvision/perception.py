@@ -27,6 +27,10 @@ from .types import SPOKEN_LABELS, TRAFFIC_LIGHT_ID, Obstacle, Pose, Scene
 # contact stays 0, so the rule still treats it as due now.
 MIN_TTC_S = 0.05
 
+# The box height is a clue to the closing speed only for a box at least this
+# share of the picture high (96 px of 640: a person about 4.8 m away).
+SIZE_CLUE_MIN_H = 0.15
+
 log = logging.getLogger(__name__)
 
 # A camera obstacle and an ultrasonic/depth reading closer than this are the same thing.
@@ -71,8 +75,10 @@ class SceneBuilder:
             pos = depth_pipe.box_distance(depth, tr.det, (self.H, self.W), self.ground)
             if pos is not None and pos[0] > 0.2:
                 return pos[0], pos[1], False
-        fwd, lat, ok = self.ground.ground_point(cu, y2)
-        if not bool(ok):
+        # Feet below the picture: the bottom row is as far as they can be (a
+        # row below it is a ray that meets the ground behind them, < 0 m).
+        fwd, lat, ok = self.ground.ground_point(cu, min(y2, self.H - 1.0))
+        if not bool(ok) or not math.isfinite(float(fwd)) or float(fwd) <= 0.0:
             return None
         return float(fwd), float(lat), bool(cut_off)
 
@@ -98,10 +104,14 @@ class SceneBuilder:
             if tr.class_id == TRAFFIC_LIGHT_ID or tr.class_id not in SPOKEN_LABELS:
                 continue
             bx1, by1, bx2, by2 = tr.det.box
+            if not all(math.isfinite(v) for v in tr.det.box) or bx2 <= bx1 or by2 <= by1:
+                continue          # a broken box (NaN, upside down, no area): nothing to measure
             if by1 <= 3 or by2 >= self.H - 3:
-                tr.sizes.clear()          # cut off at the top or bottom: not its size
+                tr.clear_sizes()          # cut off at the top or bottom: not its size
             else:
-                tr.add_size(now, by2 - by1)
+                foot, _, ok = self.ground.ground_point((bx1 + bx2) / 2.0, by2)
+                foot = float(foot)
+                tr.add_size(now, by2 - by1, foot if bool(ok) and math.isfinite(foot) else None)
             if tr.hits < 2:
                 continue  # ignore one-frame flickers
             pos = self._track_position(tr, depth, depth_pipe)
@@ -123,6 +133,18 @@ class SceneBuilder:
                 fwd_raw = min(fwd_raw, tr.history[-1][1])
             fwd, lat = tr.add_position(now, fwd_raw, lat_raw)
             closing = tr.closing_speed()
+            # The foot point's distance wobbles (+-0.3 m at 4 m) and its
+            # bottom edge jumps (a real camera): a person standing 2.6-4 m
+            # ahead of someone walking at 1.2 m/s read 1.9-3.2 m/s, and "stop"
+            # came 2-3 s early. The box height is a second, independent clue:
+            # take the mean of the two. (Close up, where the foot point lags,
+            # _near_size_ttc below still takes the height alone when that is
+            # sooner.) Only for a box big enough for its height to be precise:
+            # at 6 m a person's box is 60-80 px, and the wobble alone made its
+            # height say 10 m/s.
+            size_closing = tr.size_closing_speed(fwd)
+            if size_closing is not None and by2 - by1 >= SIZE_CLUE_MIN_H * self.H:
+                closing = 0.5 * (closing + size_closing)
             lat_speed = tr.lateral_speed()
             z = max(fwd, 0.3)
             half_w = 0.5 * (x2 - x1) / self.ground.cam.fx * z
@@ -205,10 +227,15 @@ class SceneBuilder:
         straight line through 1 / height, which doesn't lag.) Far away the box is small and
         its height too noisy for this (the false "stop"s that
         camera_stop_min_history_s is for came from boxes of 55-80 px)."""
-        a = self.cfg.alerts
-        if fwd > a.urgent_moving_mps * a.urgent_ttc_s:
+        if fwd > self._near_m():
             return float("inf")
         return tr.size_ttc_now()
+
+    def _near_m(self) -> float:
+        """Where the rule says "stop" for something closing at urgent_moving_mps
+        (1.8 x 1.5 = 2.7 m): the near range of _near_size_ttc."""
+        a = self.cfg.alerts
+        return a.urgent_moving_mps * a.urgent_ttc_s
 
     # -- ultrasonic ----------------------------------------------------------
     def ultrasonic_obstacle(self, metres: Optional[float], now: float,

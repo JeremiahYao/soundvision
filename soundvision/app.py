@@ -41,6 +41,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--fps", type=float,
                    help="simulator: frames processed per second (default 15); use the speed "
                         "measured on the Pi (tools/time_pipeline.py)")
+    p.add_argument("--camera", choices=["clean", "messy"], default="clean",
+                   help="simulator: the camera's boxes, clean (default) or messy like the real Pi's "
+                        "(they jump in size, flicker and merge; soundvision/sim.py, MESSY_CAMERA)")
+    p.add_argument("--seed", type=int, default=1, help="simulator: random seed (default 1)")
     p.add_argument("--depth", choices=["geometry", "hailo"], help="distance mode")
     p.add_argument("--no-radar", action="store_true")
     p.add_argument("--quiet-log", action="store_true", help="only log warnings")
@@ -203,17 +207,19 @@ def _show_hud(cfg, pipe, frame, res, events, key_events) -> bool:
 
 def run_scenario(name: str, cfg: Optional[Config] = None, fps: Optional[float] = None,
                  echo: bool = True, show: bool = False, on_frame=None, seed: int = 1,
-                 audio=None, specs=None):
-    """Run one scenario in virtual time. Returns (passed, audio record)."""
+                 audio=None, specs=None, camera: str = "clean"):
+    """Run one scenario in virtual time. Returns (passed, audio record).
+    camera: "clean" or "messy" (SimSpecs.with_camera)."""
     from .sim import SimSpecs, scenarios
     from .simsession import SimSession
 
     cfg = cfg or load_config(None)
     sc = copy.deepcopy(scenarios()[name])
     sc.pitch_deg = cfg.mount.nominal_pitch_deg     # worn at the casing's tilt
-    if fps:
-        specs = specs or SimSpecs.from_config(cfg)
-        specs.process_fps = fps
+    if fps or camera != "clean":
+        specs = (specs or SimSpecs.from_config(cfg)).with_camera(camera)
+        if fps:
+            specs.process_fps = fps
     session = SimSession(sc, cfg, specs=specs, seed=seed, audio=audio, echo=echo)
     if echo:
         print(f"\n=== {sc.name}: {sc.description}")
@@ -244,7 +250,8 @@ def run_scenario(name: str, cfg: Optional[Config] = None, fps: Optional[float] =
     return passed, session.audio
 
 
-def run_sim(arg: str, cfg: Config, show: bool, fps: Optional[float] = None) -> int:
+def run_sim(arg: str, cfg: Config, show: bool, fps: Optional[float] = None,
+            camera: str = "clean", seed: int = 1) -> int:
     from .sim import scenarios
 
     names = list(scenarios())
@@ -259,7 +266,11 @@ def run_sim(arg: str, cfg: Config, show: bool, fps: Optional[float] = None) -> i
             return 2
     if fps:
         print(f"Simulating {fps:g} processed frames a second")
-    results = [run_scenario(n, cfg, fps=fps, show=show)[0] for n in chosen]
+    if camera != "clean":
+        print(f"Simulating a {camera} camera")
+    if seed != 1:
+        print(f"Random seed {seed}")
+    results = [run_scenario(n, cfg, fps=fps, show=show, camera=camera, seed=seed)[0] for n in chosen]
     print(f"\n{sum(results)}/{len(results)} scenarios passed")
     return 0 if all(results) else 1
 
@@ -284,7 +295,7 @@ def main(argv=None) -> int:
     from .capture import set_libcamera_verbose
     set_libcamera_verbose(args.verbose)
     if args.sim:
-        return run_sim(args.sim, cfg, args.show, args.fps)
+        return run_sim(args.sim, cfg, args.show, args.fps, camera=args.camera, seed=args.seed)
     if args.replay:
         return run_replay(args.replay, cfg, args.detector)
     hooks = []
