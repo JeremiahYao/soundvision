@@ -125,6 +125,18 @@ class Ultrasonic:
             return None
         return m
 
+    def too_close(self, now: float) -> bool:
+        """The newest reading is fresh but nearer than min_m: something (a glass
+        door, a wall) is right in front, too close to measure. It is not an
+        obstacle reading (latest() gives None), but it is never "path clear"
+        either: standing at a glass door the camera can't see, "path clear"
+        used to come 4 s after the "stop"."""
+        with self._lock:
+            if not self._history:
+                return False
+            t, m = self._history[-1]
+        return now - t <= self.cfg.stale_s and m < self.cfg.min_m
+
     def reading_time(self) -> Optional[float]:
         """When the newest reading arrived (clock time), or None."""
         with self._lock:

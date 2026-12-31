@@ -8,10 +8,13 @@ A clean stop (systemctl stop, Ctrl+C) and a run started by hand say
 """
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import time
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 
 def sd_notify(message: str) -> bool:
@@ -80,11 +83,19 @@ class CrashMarker:
         return self.path.exists()
 
     def set(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(str(time.time()))
+        # Written before the main loop starts: a full or read-only SD card must
+        # not stop the device from starting (the only loss is that a crash of
+        # this run is not said as "restarted" next time).
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(str(time.time()))
+        except OSError as exc:
+            log.warning("cannot write crash marker %s: %s", self.path, exc)
 
     def clear(self) -> None:
         try:
             self.path.unlink()
         except FileNotFoundError:
             pass
+        except OSError as exc:
+            log.warning("cannot remove crash marker %s: %s", self.path, exc)

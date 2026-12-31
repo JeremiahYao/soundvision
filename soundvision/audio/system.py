@@ -305,8 +305,20 @@ class AudioSystem:
             alert = self._jobs.get()
             if alert is None:
                 return
-            clips = [self.speech.get(f) for f in alert.fragments]
-            self._submit(alert, clips)
+            # One failure must not end this thread: every later alert whose
+            # words are not cached would then never be heard, with no sign.
+            try:
+                self._submit(alert, [self._clip(f) for f in alert.fragments])
+            except Exception:
+                log.exception("could not play alert %r", alert.text)
+
+    def _clip(self, fragment: str) -> Optional[np.ndarray]:
+        """The fragment's speech, or None (the rest of the alert still plays)."""
+        try:
+            return self.speech.get(fragment)
+        except Exception:
+            log.exception("speech failed for %r", fragment)
+            return None
 
     def _submit(self, alert: Alert, clips: List[Optional[np.ndarray]]) -> None:
         if self.print_text:
